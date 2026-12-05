@@ -213,8 +213,9 @@ class ProtRelionCtfRefinement(ProtParticles, ProtRelionBase):
         inputParts = self.inputParticles.get()
         imgStar = self._getPath('input_particles.star')
 
-        self.info("Converting set from '%s' into '%s'" %
-                  (inputParts.getFileName(), imgStar))
+        # Not the Set's file name: asking for it makes some storages write a whole copy
+        self.info("Converting %s (%d particles) into '%s'" %
+                  (inputParts.getNameId(), inputParts.getSize(), imgStar))
 
         convert.writeSetOfParticles(inputParts, imgStar,
                                     outputDir=self._getExtraPath(),

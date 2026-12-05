@@ -137,24 +137,30 @@ class RelionMotioncorrViewer(EmProtocolViewer):
         if item.getObjId() not in self.failedList:
             setattr(item, "_appendItem", False)
 
+    @staticmethod
+    def _plotAccumulatedMotion(micSet):
+        """ The motion of each micrograph, read from the Set itself (not from
+        its file: asking for it makes some storages write a whole copy). """
+        columns = ('_rlnAccumMotionTotal', '_rlnAccumMotionEarly', '_rlnAccumMotionLate')
+        ids = []
+        values = {column: [] for column in columns}
+        for mic in micSet.iterItems(orderBy='id', direction='ASC'):
+            ids.append(mic.getObjId())
+            for column in columns:
+                values[column].append(mic.getNestedValue(column))
+
+        title = 'Accumulated motion per frame'
+        plotter = EmPlotter(windowTitle=title)
+        ax = plotter.createSubPlot(title, 'Micrograph id', 'Motion per frame (A)')
+        for column, color in zip(columns, 'rgb'):
+            ax.plot(ids, values[column], color, marker='.', linestyle='-', label=column[1:])
+        ax.legend()
+        return plotter
+
     def _plotMotion(self, param=None):
         if self.hasDWMics():
             output = self.protocol.outputMicrographsDoseWeighted
-            columns = '_rlnAccumMotionTotal _rlnAccumMotionEarly _rlnAccumMotionLate'
-            xplotter = EmPlotter.createFromFile(output.getFileName(), '',
-                                                plotType='Plot',
-                                                columnsStr=columns,
-                                                colorsStr='r g b',
-                                                linesStr='- - -',
-                                                markersStr='. . .',
-                                                xcolumn='id',
-                                                ylabel='Motion per frame (A)',
-                                                xlabel='Micrograph id',
-                                                title='Accumulated motion per frame',
-                                                bins=False,
-                                                orderColumn='id',
-                                                orderDirection='ASC')
-            return [xplotter]
+            return [self._plotAccumulatedMotion(output)]
         else:
             return [self.errorMessage('Plot is available only when dose weighting is ON',
                                       title="Visualization error")]
