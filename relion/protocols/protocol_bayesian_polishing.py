@@ -209,8 +209,9 @@ class ProtRelionBayesianPolishing(ProtParticles, ProtRelionBase):
         inputPartsFolder = self._getInputPath('particles')
         pwutils.makePath(inputPartsFolder)
 
-        self.info("Converting set from '%s' into '%s'" %
-                  (inputParts.getFileName(), imgStar))
+        # Not the Set's file name: asking for it makes some storages write a whole copy
+        self.info("Converting %s (%d particles) into '%s'" %
+                  (inputParts.getNameId(), inputParts.getSize(), imgStar))
 
         # Create the first row, later only the movieName will be updated
         xdim, ydim, ndim = inputMovies.getDim()
