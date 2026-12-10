@@ -10,6 +10,10 @@
     - Extract particles: new option to discard the particles whose box does
       not fit inside the micrograph, which RELION extracts anyway with the
       edge pixels smeared over the part that sticks out
+    - Extract particles: accept a set of particles as input, to extract
+      them again (e.g. with another box size or binning) keeping their CTF,
+      optics groups and alignment. Their shifts can be kept, applied to
+      center the particles or reset (#461)
     - Crop/resize volumes: new option to mirror the volumes along one axis,
       which inverts their handedness
     - RELION_PREPEND and RELION_PREPEND_CPU are plugin variables now, and
