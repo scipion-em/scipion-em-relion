@@ -135,9 +135,23 @@ class Plugin(pwem.Plugin):
         """
         if cls._activeVersion is None:
             cls._activeVersion = (cls._getVersionFromBinary() or
-                                  super().getActiveVersion(*args, **kwargs))
+                                  super().getActiveVersion(*args, **kwargs) or
+                                  cls._getVersionFromParentFolder())
 
         return cls._activeVersion
+
+    @classmethod
+    def _getVersionFromParentFolder(cls):
+        """ RELION_HOME is sometimes the build folder inside the one that
+        carries the version, e.g. /opt/relion-5.1/build. """
+        parent = os.path.basename(os.path.dirname(
+            cls.getHome().rstrip(os.sep)))
+
+        for version in cls.getSupportedVersions():
+            if version in parent:
+                return version
+
+        return ''
 
     @classmethod
     def _getVersionFromBinary(cls):
@@ -184,6 +198,12 @@ class Plugin(pwem.Plugin):
         """ Remove the scipion home and activate the conda environment. """
         activation = cls.getVar(RELION_ENV_ACTIVATION)
         scipionHome = Config.SCIPION_HOME + os.path.sep
+
+        # The config value may be wrapped in quotes
+        # (e.g. RELION_ENV_ACTIVATION="conda activate relion-5.1"). ConfigParser
+        # keeps those quotes as part of the value, which would make the shell
+        # treat the whole thing as a single program name.
+        activation = activation.strip().strip('"').strip("'")
 
         return activation.replace(scipionHome, "", 1)
 
