@@ -33,6 +33,7 @@ from pyworkflow.constants import PROD
 from pwem.protocols import ProtAnalysis3D
 from pwem.objects import FSC, SetOfFSCs
 from pwem.emlib.image import ImageHandler
+from pwem.convert.atom_struct import toPdb
 
 from ..constants import (FSC_TYPE_OVERALL, FSC_TYPE_MODEL_MAP,
                          FSC_TYPE_WORK_FREE)
@@ -228,11 +229,9 @@ class ProtRelionCalculateFSC(ProtAnalysis3D, ProtRelionBase):
                                         doRaise=True)
         from pyworkflow.utils.process import runJob
 
-        # EMAN2's e2pdb2mrc.py only understands the legacy fixed-width PDB
-        # format. mmCIF files (e.g. the ones produced by ProtImportPdb, which
-        # converts PDBs to mmCIF through ChimeraX) must be converted back to
-        # PDB first, otherwise the legacy PDB parser fails.
-        if pwutils.getExt(model).lower() == '.cif':
+        # e2pdb2mrc.py only understands the fixed-width PDB format, and
+        # ProtImportPdb may well have left the model in mmCIF
+        if pwutils.getExt(model).lower() in ('.cif', '.mmcif'):
             model = self._cif2pdb(model)
 
         args = "%s %s --box %d --apix %0.3f" % (model, map, box, apix)
@@ -240,23 +239,16 @@ class ProtRelionCalculateFSC(ProtAnalysis3D, ProtRelionBase):
                env=eman2.Plugin.getEnviron())
 
     def _cif2pdb(self, cif):
-        """ Convert a mmCIF model to legacy PDB format using ChimeraX. """
-        try:
-            from chimera import Plugin as chimeraPlugin
-        except ImportError:
-            raise Exception("ChimeraX is required to convert the mmCIF model "
-                            "to PDB before e2pdb2mrc.py can parse it: %s" % cif)
+        """ Convert a mmCIF model into the PDB that e2pdb2mrc.py can read. """
+        pdb = self._getTmpPath(pwutils.replaceBaseExt(cif, 'pdb'))
+        toPdb(cif, pdb)
 
-        pdb = self._getTmpPath('input_model.pdb')
-        cmdPath = os.path.abspath(self._getExtraPath("model_cif2pdb.cxc"))
-        with open(cmdPath, "w") as f:
-            f.write("open %s\n" % os.path.abspath(cif))
-            f.write("save %s\n" % pdb)
-            f.write("exit\n")
-        chimeraPlugin.runChimeraProgram(chimeraPlugin.getProgram(),
-                                        '--nogui --script %s' % cmdPath)
+        # toPdb() gives up silently on models with more chains than the PDB
+        # format can name
         if not os.path.exists(pdb):
-            raise Exception("ChimeraX did not produce the PDB file: %s" % pdb)
+            raise RuntimeError("Could not convert %s to PDB, which is needed "
+                               "to turn it into a map" % cif)
+
         return pdb
 
     def _getFSC(self, fn, label):

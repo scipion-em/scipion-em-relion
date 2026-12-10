@@ -25,6 +25,12 @@
     - Bayesian polishing: build its output without the xmipp bindings, which
       the plugin no longer needs anywhere (#168)
     - Read the coordinates written by autopicking without the xmipp bindings
+    - Calculate FSC: accept atomic models in mmCIF format
+    - Find the RELION version when RELION_HOME is relion-X.Y/build
+    - Accept a quoted RELION_ENV_ACTIVATION in the config file
+    - ModelAngelo: report the original error when it dies before writing
+      its log
+    - DynaMight: do not import joblib.testing, which requires pytest
 5.1.0:
     - Fix MPI validations on some protocols
     - Fix particle subtraction

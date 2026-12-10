@@ -62,6 +62,12 @@ class TestRelionCalculateFSC(TestRelionBase):
                                               pdbFile=cls.model)
         cls.launchProtocol(cls.protImportModel)
 
+        print(pwutils.magentaStr("\n==> Importing data - mmCIF:"))
+        cls.protImportCif = cls.newProtocol(
+            ProtImportPdb, inputPdbData=1,
+            pdbFile=cls.ds.getFile('PDBx_mmCIF/5ni1.cif'))
+        cls.launchProtocol(cls.protImportCif)
+
     def test_fsc_overall(self):
         print(pwutils.magentaStr("\n==> Testing relion - calculate fsc:"))
         calcRun = self.newProtocol(
@@ -81,6 +87,19 @@ class TestRelionCalculateFSC(TestRelionBase):
             objLabel='FSC model-map',
             fscType=1,
             model=self.protImportModel.outputPdb,
+            map=self.protImportMap.outputVolume
+        )
+        self.launchProtocol(calcRun)
+        self.assertIsNotNone(calcRun.outputFSC)
+
+    def test_fsc_model_map_from_mmcif(self):
+        """ e2pdb2mrc.py cannot read mmCIF, so the model has to be converted
+        first. """
+        calcRun = self.newProtocol(
+            ProtRelionCalculateFSC,
+            objLabel='FSC model-map (mmCIF)',
+            fscType=1,
+            model=self.protImportCif.outputPdb,
             map=self.protImportMap.outputVolume
         )
         self.launchProtocol(calcRun)

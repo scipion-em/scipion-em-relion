@@ -40,7 +40,7 @@ import pyworkflow.utils as pwutils
 from pyworkflow.tests import BaseTest, setupTestOutput
 
 from relion import Plugin
-from ..constants import RELION_HOME
+from ..constants import RELION_ENV_ACTIVATION, RELION_HOME
 
 
 class TestRelionActiveVersion(BaseTest):
@@ -112,6 +112,12 @@ class TestRelionActiveVersion(BaseTest):
         self.assertEqual('', Plugin.getActiveVersion())
         self.assertFalse(Plugin.IS_GT50())
 
+    def test_looksAtTheParentOfABuildFolder(self):
+        """ RELION_HOME can be relion-5.1/build. """
+        self._setHome(os.path.join('relion-5.1', 'build'))
+
+        self.assertEqual('5.1', Plugin.getActiveVersion())
+
     def test_ignoresAVersionWeDoNotSupport(self):
         self._setHome('relion-5.1', 'RELION version: 9.9.0-commit-deadbee')
 
@@ -139,3 +145,17 @@ class TestRelionActiveVersion(BaseTest):
         self.assertEqual('5.1', Plugin.getActiveVersion())
         self.assertEqual('5.1', Plugin.getActiveVersion())
         self.assertEqual(1, len(calls))
+
+    def test_theActivationCommandLosesItsQuotes(self):
+        """ ConfigParser keeps the quotes of the config file, and the shell
+        would then look for a program with that whole name. """
+        activation = Plugin._vars.get(RELION_ENV_ACTIVATION, None)
+        try:
+            for quoted in ('"conda activate relion-5.1"',
+                           "'conda activate relion-5.1'",
+                           'conda activate relion-5.1'):
+                Plugin._vars[RELION_ENV_ACTIVATION] = quoted
+                self.assertEqual('conda activate relion-5.1',
+                                 Plugin.getRelionEnvActivation())
+        finally:
+            Plugin._vars[RELION_ENV_ACTIVATION] = activation
