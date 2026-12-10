@@ -33,6 +33,7 @@ from pyworkflow.constants import PROD
 from pwem.protocols import ProtAnalysis3D
 from pwem.objects import FSC, SetOfFSCs
 from pwem.emlib.image import ImageHandler
+from pwem.convert.atom_struct import toPdb
 
 from ..constants import (FSC_TYPE_OVERALL, FSC_TYPE_MODEL_MAP,
                          FSC_TYPE_WORK_FREE)
@@ -228,9 +229,27 @@ class ProtRelionCalculateFSC(ProtAnalysis3D, ProtRelionBase):
                                         doRaise=True)
         from pyworkflow.utils.process import runJob
 
+        # e2pdb2mrc.py only understands the fixed-width PDB format, and
+        # ProtImportPdb may well have left the model in mmCIF
+        if pwutils.getExt(model).lower() in ('.cif', '.mmcif'):
+            model = self._cif2pdb(model)
+
         args = "%s %s --box %d --apix %0.3f" % (model, map, box, apix)
         runJob(self._log, eman2.Plugin.getProgram('e2pdb2mrc.py'), args,
                env=eman2.Plugin.getEnviron())
+
+    def _cif2pdb(self, cif):
+        """ Convert a mmCIF model into the PDB that e2pdb2mrc.py can read. """
+        pdb = self._getTmpPath(pwutils.replaceBaseExt(cif, 'pdb'))
+        toPdb(cif, pdb)
+
+        # toPdb() gives up silently on models with more chains than the PDB
+        # format can name
+        if not os.path.exists(pdb):
+            raise RuntimeError("Could not convert %s to PDB, which is needed "
+                               "to turn it into a map" % cif)
+
+        return pdb
 
     def _getFSC(self, fn, label):
         fsc = FSC(objLabel=label)

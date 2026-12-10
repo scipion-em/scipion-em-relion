@@ -183,12 +183,20 @@ Below is an example of a config file:
         except Exception:
             # Modelangelo does not show error in the stdout, nor stderr we
             # should go and read the error information from a log file
-            with open(self._getExtraPath("model_angelo.log")) as log:
-                for line in log.read().splitlines():
-                    self.error(line)
-            self.info("ERROR: %s." % line)
-            raise ChildProcessError("Model angelo has failed: %s. See error log "
-                                    "for more details." % line) from None
+            logFile = self._getExtraPath("model_angelo.log")
+            if os.path.exists(logFile):
+                with open(logFile) as log:
+                    lastLine = ''
+                    for line in log.read().splitlines():
+                        self.error(line)
+                        lastLine = line
+                self.info("ERROR: %s." % lastLine)
+                raise ChildProcessError("Model angelo has failed: %s. See error log "
+                                        "for more details." % lastLine) from None
+            # If there is no log file, the process died before model-angelo
+            # started (e.g. a wrong activation command). Propagate the
+            # original error instead of failing on the missing log file.
+            raise
 
     def createOutputStep(self):
         """Register atomic models, raw and pruned"""
@@ -199,6 +207,9 @@ Below is an example of a config file:
         self._registerAtomStruct(self.OUTPUT_NAME, self._getExtraPath('extra.cif'))
 
     # --------------------------- INFO functions -----------------------------------
+    def _citations(self):
+        return ['Jamali2024']
+
     def _validate(self):
         errors = []
         gpus = self.getGpuList()
@@ -285,7 +296,7 @@ Below is an example of a config file:
                     " ".join(params))
 
     def _getEnviron(self):
-        env = Plugin.getEnviron()
+        env = Plugin.getEnviron(useGpu=self.usesGpu())
         if 'LD_LIBRARY_PATH' in env:
             # this is required to avoid conflict btw DynaMight Qt5 libs
             # and system Qt libs
