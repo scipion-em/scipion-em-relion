@@ -27,6 +27,8 @@
     - Require pyxmipp3: the plugin does not import the xmipp bindings any
       more, but pwem needs them to convert images
     - Calculate FSC: accept atomic models in mmCIF format
+    - Calculate FSC: take the origin of the map into account when turning
+      the atomic model into a map, otherwise the FSC was close to zero (#464)
     - Find the RELION version when RELION_HOME is relion-X.Y/build
     - Accept a quoted RELION_ENV_ACTIVATION in the config file
     - ModelAngelo: report the original error when it dies before writing
