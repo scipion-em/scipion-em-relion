@@ -76,11 +76,11 @@ class ProtRelionClassify3D(ProtClassify3D, ProtRelionBase):
             args['--offset_range'] = self.offsetSearchRangePix.get()
             args['--offset_step'] = self.offsetSearchStepPix.get() * self._getSamplingFactor()
 
+            self._setRelaxArgs(args)
+
             # check if sigma_ang is in extra params
             # before adding the default value
             if self.localAngularSearch:
-                if self.relaxSymm.get():
-                    args['--relax_sym'] = self.relaxSymm.get()
                 if self.extraParams.hasValue():
                     if self.extraParams.get().find("--sigma_ang") == -1:
                         args['--sigma_ang'] = self.localAngularSearchRange.get() / 3.
@@ -160,6 +160,8 @@ class ProtRelionClassify3D(ProtClassify3D, ProtRelionBase):
     def _summaryContinue(self):
         summary = list()
         summary.append("Continue from iteration %01d" % self._getContinueIter())
+        if self.doImageAlignment and self._getRelaxSymm():
+            summary.append("Relaxing symmetry: *%s*" % self._getRelaxSymm())
         return summary
     
     def _methods(self):
