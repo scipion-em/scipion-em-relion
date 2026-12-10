@@ -56,7 +56,6 @@ b) Developer's version
 
       scipion installp -p /path/to/scipion-em-relion --devel
 
-- The `Xmipp plugin <https://github.com/I2PC/scipion-em-xmipp>`_ is required: Scipion uses the Xmipp bindings to convert images. It is installed as a dependency, but its binaries have to be installed too (``scipion installp -p scipion-em-xmipp``).
 - RELION sources will be downloaded and compiled automatically with the plugin, but you can also link an existing installation. Default installation path assumed is ``software/em/relion-5.1``, if you want to change it, set *RELION_HOME* in ``scipion.conf`` file to the folder where the RELION is installed.
 - If you need to use CUDA different from the one used during Scipion installation (defined by *CUDA_LIB*), you can add *RELION_CUDA_LIB* variable to the config file. Optionally, you can also specify *RELION_CUDA_BIN* path for nvcc.
 - If you have to use a MPI for Relion different from Scipion MPI, you can set *RELION_MPI_BIN* and *RELION_MPI_LIB* variables in the config file.
