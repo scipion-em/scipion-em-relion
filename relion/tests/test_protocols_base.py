@@ -133,12 +133,13 @@ class TestRelionBase(BaseTest):
         return protPreproc
 
     @classmethod
-    def runImportVolumes(cls, pattern, samplingRate):
+    def runImportVolumes(cls, pattern, samplingRate, **kwargs):
         """ Run an Import particles protocol. """
         print(magentaStr("\n==> Importing data - volumes:"))
         protImport = cls.newProtocol(ProtImportVolumes,
                                      filesPath=pattern,
-                                     samplingRate=samplingRate)
+                                     samplingRate=samplingRate,
+                                     **kwargs)
         cls.launchProtocol(protImport)
         return protImport
 
