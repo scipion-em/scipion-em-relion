@@ -592,7 +592,8 @@ class ProtRelionBase(EMProtocol):
                                    'orientation in the previous iteration will '
                                    'get higher weights than those further away.')
                 form.addParam('relaxSymm', StringParam, default='',
-                              condition='localAngularSearch and doImageAlignment',
+                              condition='doImageAlignment and '
+                                        '(localAngularSearch or doContinue)',
                               label='Relax symmetry',
                               help="With this option, poses related to the standard "
                                    "local angular search range by the given point "
@@ -604,7 +605,10 @@ class ProtRelionBase(EMProtocol):
                                    "reference must be more-or-less aligned to the "
                                    "convention of (pseudo-)symmetry operators. "
                                    "For details, see Ilca et al 2019 and "
-                                   "Abrishami et al 2020.")
+                                   "Abrishami et al 2020.\n"
+                                   "When continuing a run, leave it empty to "
+                                   "relax the same symmetry as that run, or "
+                                   "set it to C1 to stop relaxing it.")
             else:
                 form.addParam('localSearchAutoSamplingDeg', EnumParam,
                               condition='not doContinue',
@@ -628,7 +632,10 @@ class ProtRelionBase(EMProtocol):
                                    "reference must be more-or-less aligned to the "
                                    "convention of (pseudo-)symmetry operators. "
                                    "For details, see Ilca et al 2019 and "
-                                   "Abrishami et al 2020.")
+                                   "Abrishami et al 2020.\n"
+                                   "When continuing a run, leave it empty to "
+                                   "relax the same symmetry as that run, or "
+                                   "set it to C1 to stop relaxing it.")
                 form.addParam('useFinerSamplingFaster', BooleanParam,
                               default=False,
                               label='Use finer angular sampling faster?',
@@ -1071,6 +1078,28 @@ class ProtRelionBase(EMProtocol):
         continueIter = self._getContinueIter()
         args['--continue'] = continueRun._getFileName('optimiser',
                                                       iter=continueIter)
+
+    def _getRelaxSymm(self):
+        """ Return the symmetry to relax, or an empty string.
+
+        RELION does not store it, so when continuing a run it has to be
+        passed again. Otherwise it silently stops relaxing it.
+        """
+        symm = ''
+        # In a classification the param is not visible without local searches
+        if self.doContinue or self.getAttributeValue('localAngularSearch',
+                                                     True):
+            symm = (self.relaxSymm.get() or '').strip()
+
+        if not symm and self.doContinue and self.continueRun.hasValue():
+            symm = self.continueRun.get()._getRelaxSymm()
+
+        return '' if symm.upper() == 'C1' else symm
+
+    def _setRelaxArgs(self, args):
+        symm = self._getRelaxSymm()
+        if symm:
+            args['--relax_sym'] = symm
 
     def _getScratchDir(self):
         """ Returns the scratch dir value without spaces.
