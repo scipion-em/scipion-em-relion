@@ -32,6 +32,8 @@
     - Extract particles: new option to apply the shifts of the input
       particles, or those that "extract coordinates" leaves in the
       coordinates, so that the output is centered
+    - Extract particles: do not extract every particle twice in streaming with
+      batches of one micrograph, which took twice the disk space
     - 3D classification and refinement: keep relaxing the symmetry when
       continuing a run, RELION does not do it by itself (#436)
     - Crop/resize volumes: new option to mirror the volumes along one axis,

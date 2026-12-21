@@ -436,6 +436,37 @@ class TestRelionReextract(BaseTest):
                 self.assertAlmostEqual(0, coord.xFrac.get(), 4)
                 self.assertAlmostEqual(0, coord.yFrac.get(), 4)
 
+    def test_micrographWithoutCoordinates(self):
+        """ All the coordinates of a micrograph may be at the edge. """
+        prot = self.protImport
+        coords = prot._createSetOfCoordinates(
+            Pointer(prot, extended='outputMicrographs'), suffix='edge')
+        coords.setBoxSize(BOX)
+        for micId, x in [(1, 5), (1, 8), (2, 5), (2, 200)]:
+            coord = Coordinate()
+            coord.setObjId(coords.getSize() + 1)
+            coord.setPosition(x, 200)
+            coord.setMicrograph(self.mics[micId])
+            coords.append(coord)
+        prot._defineOutputs(coordsEdge=coords)
+
+        for batchSize in [0, 2]:
+            extract = self._newReextract(ALIGN_NONE, downsampleType=0,
+                                         doDiscardEdge=True,
+                                         streamingBatchSize=batchSize)
+            extract.inputCoordinates.copy(Pointer(prot, extended='coordsEdge'))
+            self.launchProtocol(extract)
+            self.assertEqual([4], [p.getObjId()
+                                   for p in extract.outputParticles])
+
+    def test_coordinatesAreWrittenOnce(self):
+        """ In streaming, the same file may be written twice. """
+        fn = self.proj.getTmpPath('twice.coords.star')
+        coord = Coordinate(x=10, y=20)
+        for i in range(2):
+            relion.convert.writeMicCoordinates(None, [coord], fn)
+        self.assertEqual(1, len(list(Table(fileName=fn))))
+
     def test_applyKeepsTheFraction(self):
         """ The part of the shifts smaller than a pixel is not lost. """
         prot = self.protImport

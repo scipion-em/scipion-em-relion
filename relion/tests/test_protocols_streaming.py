@@ -20,6 +20,7 @@ import os
 import threading
 import time
 
+from pwem.emlib.image import ImageHandler
 from pwem.protocols import ProtImportMovies
 from pyworkflow.protocol.constants import MODE_RESUME
 from pyworkflow.tests import setupTestProject, DataSet
@@ -125,6 +126,12 @@ class TestRelionStreaming(TestRelionBase):
                          {p.getObjId() for p in particles})
         self.assertEqual({(c.getObjId(), c.getMicId()) for c in coords},
                          {(p.getObjId(), p.getMicId()) for p in particles})
+
+        # nor extracted twice
+        for fileName in particles.getUniqueValues('_filename'):
+            stackSize = ImageHandler().getDimensions(fileName)[-1]
+            self.assertEqual(stackSize, sum(
+                1 for p in particles if p.getFileName() == fileName))
 
         for output in (mics, protMc.outputMovies, coords, particles):
             self.assertTrue(output.isStreamClosed())

@@ -111,6 +111,9 @@ class _MultiMic:
     def getObjId(self):
         return self._objId
 
+    def getMicName(self):
+        return 'mic_%d' % self.getObjId()
+
     def getAttributeValue(self, name, default=None):
         return default
 
@@ -120,7 +123,8 @@ class _MultiMic:
 
 class _PerMicIsolationHarness(_InMemoryFailedExtraction, ProtRelionExtractParticles):
     def __init__(self):
-        self.coordDict = {1: [], 2: []}
+        self.coordDict = {1: ['coord'], 2: ['coord']}
+        self._getPos = lambda coord: 0
         self.errors = []
 
     def getInputMicrographs(self):
@@ -135,6 +139,9 @@ class _PerMicIsolationHarness(_InMemoryFailedExtraction, ProtRelionExtractPartic
         return os.path.join(base, *paths) if paths else base
 
     def warning(self, *args, **kwargs):
+        pass
+
+    def info(self, *args, **kwargs):
         pass
 
     def error(self, message):

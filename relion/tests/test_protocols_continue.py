@@ -24,12 +24,15 @@ alone.
 import os
 import shutil
 
+import mrcfile
+import numpy as np
+
 from pyworkflow.protocol.constants import MODE_RESUME
 from pyworkflow.tests import setupTestProject, DataSet
 from pyworkflow.utils import magentaStr
 
-from ..protocols import (ProtRelionAutopickLoG, ProtRelionExtractParticles,
-                         ProtRelionMotioncor)
+from ..protocols import (ProtRelionAutopickLoG, ProtRelionCompressMoviesTasks,
+                         ProtRelionExtractParticles, ProtRelionMotioncor)
 from .test_protocols_base import TestRelionBase, CPUS
 
 MIC_NAMES = ('006.mrc', '008.mrc', '016.mrc')
@@ -217,3 +220,55 @@ class TestRelionMotioncorContinueAfterFailedMovies(TestRelionBase):
         self.assertEqual([], _failedInSummary(prot))
         self.assertEqual(len(MOVIE_NAMES),
                          prot.outputMicrographsDoseWeighted.getSize())
+
+
+class TestRelionCompressContinueAfterFailedMovies(TestRelionBase):
+    @classmethod
+    def setUpClass(cls):
+        setupTestProject(cls)
+        # Small movies, relion does not compress the TIFF ones of the dataset
+        cls.moviesDir = os.path.abspath(cls.proj.getTmpPath('movies'))
+        os.makedirs(cls.moviesDir)
+
+        for i in range(3):
+            cls._createMovie(i)
+
+        cls.protImport = cls.runImportMovies(filesPath=cls.moviesDir,
+                                             filesPattern='*.mrcs',
+                                             samplingRate=1.)
+
+    @classmethod
+    def _createMovie(cls, i):
+        fileName = os.path.join(cls.moviesDir, 'movie_%d.mrcs' % i)
+        frames = np.random.RandomState(i).poisson(5, (4, 128, 128))
+
+        with mrcfile.new(fileName, overwrite=True) as mrc:
+            mrc.set_data(frames.astype(np.int16))
+            mrc.set_image_stack()
+
+        return fileName
+
+    def testAFailedMovieIsCompressedOnContinue(self):
+        _break(os.path.join(self.moviesDir, 'movie_2.mrcs'))
+
+        print(magentaStr("\n==> Testing relion - compress a broken movie:"))
+        prot = self.newProtocol(ProtRelionCompressMoviesTasks,
+                                objLabel='compress broken movie',
+                                numberOfThreads=2, streamingBatchSize=1,
+                                streamingSleepOnWait=2)
+        prot.inputMovies.set(self.protImport.outputMovies)
+        self.launchProtocol(prot)
+        compressed = prot.outputMovies.getIdSet()
+        self.assertEqual(2, len(compressed))
+        self.assertIn("1 of 3 movies failed", _failedInSummary(prot)[0])
+
+        self._createMovie(2)
+        print(magentaStr("\n==> Continue once the movie is readable:"))
+        prot.runMode.set(MODE_RESUME)
+        self.launchProtocol(prot)
+
+        self.assertEqual(3, prot.outputMovies.getSize())
+        self.assertEqual(3, len(prot.outputMovies.getIdSet()))
+        self.assertEqual([], _failedInSummary(prot))
+        for movie in prot.outputMovies:
+            self.assertTrue(os.path.exists(movie.getFileName()))
