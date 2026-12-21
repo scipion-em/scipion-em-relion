@@ -127,6 +127,9 @@ class TestRelionReextract(BaseTest):
             amplitudeContrast=0.1))
         OpticsGroups.fromString(OPTICS).toImages(particles)
         particles.setHasCTF(True)
+        # corrected, unlike the micrographs
+        particles.setIsPhaseFlipped(True)
+        particles.setIsAmplitudeCorrected(True)
         particles.setAlignment(alignType)
 
         reader = relion.convert.createReader(
@@ -230,6 +233,8 @@ class TestRelionReextract(BaseTest):
 
         # What comes from the input particles
         self.assertTrue(output.hasCTF())
+        self.assertFalse(output.isPhaseFlipped())
+        self.assertFalse(output.isAmplitudeCorrected())
         og = OpticsGroups.fromImages(output)
         self.assertEqual(['partsA', 'partsB'],
                          [g.rlnOpticsGroupName for g in og])

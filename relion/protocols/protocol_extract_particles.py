@@ -389,6 +389,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         outputParts.copyInfo(particles)
         outputParts.setSamplingRate(newSampling)
         outputParts.setIsPhaseFlipped(mics.isPhaseFlipped())
+        outputParts.setIsAmplitudeCorrected(mics.isAmplitudeCorrected())
         og.toImages(outputParts)
         if applyShifts:
             # They do not have the positions of the picking any more
