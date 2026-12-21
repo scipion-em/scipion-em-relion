@@ -39,7 +39,7 @@ from pwem.emlib.image import ImageHandler
 from pwem.objects import (Acquisition, Coordinate, CTFModel, Particle,
                           Transform)
 from pwem.protocols import ProtImportMicrographs
-from pyworkflow.object import Integer, Pointer
+from pyworkflow.object import Float, Integer, Pointer
 from pyworkflow.tests import BaseTest, setupTestProject
 
 import relion.convert
@@ -290,20 +290,14 @@ class TestRelionReextract(BaseTest):
     def test_apply(self):
         for alignType in [ALIGN_2D, ALIGN_PROJ]:
             prot = self._reextract(
-                alignType, shiftsMode=ProtRelionExtractParticles.SHIFTS_APPLY)
+                alignType, applyShifts=True)
             self._check(prot, (0, 0), origin=(0, 0))
             # it would give the positions before applying the shifts
             self.assertFalse(prot.outputParticles.hasCoordinates())
 
-    def test_reset(self):
-        for alignType in [ALIGN_2D, ALIGN_PROJ]:
-            self._check(self._reextract(
-                alignType, shiftsMode=ProtRelionExtractParticles.SHIFTS_RESET),
-                self.NOT_CENTERED, origin=(0, 0))
-
     def test_rescaleAndMpi(self):
         self._check(self._reextract(
-            ALIGN_PROJ, shiftsMode=ProtRelionExtractParticles.SHIFTS_APPLY,
+            ALIGN_PROJ, applyShifts=True,
             doRescale=True, rescaledSize=BOX // 2, numberOfMpi=2),
             (0, 0), origin=(0, 0), binning=2)
         self._check(self._reextract(
@@ -314,7 +308,7 @@ class TestRelionReextract(BaseTest):
         """ Applying the shifts and then extracting again has to find the
         particles in their new position. """
         first = self._reextract(
-            ALIGN_PROJ, shiftsMode=ProtRelionExtractParticles.SHIFTS_APPLY)
+            ALIGN_PROJ, applyShifts=True)
         second = self._newReextract(ALIGN_PROJ)
         second.inputCoordinates.set(first)
         second.inputCoordinates.setExtended('outputParticles')
@@ -324,14 +318,14 @@ class TestRelionReextract(BaseTest):
     def test_discardEdge(self):
         prot = self._reextract(
             ALIGN_2D, doDiscardEdge=True,
-            shiftsMode=ProtRelionExtractParticles.SHIFTS_APPLY)
+            applyShifts=True)
         self.assertEqual([1, 2, 3, 5, 6],
                          [p.getObjId() for p in prot.outputParticles])
         self.assertTrue(any('discarded: *1*' in s for s in prot._summary()))
 
     def test_validate(self):
         prot = self._newReextract(
-            ALIGN_NONE, shiftsMode=ProtRelionExtractParticles.SHIFTS_APPLY)
+            ALIGN_NONE, applyShifts=True)
         # the param is hidden, so whatever it says has no effect
         self.assertEqual([], prot.validate())
 
@@ -351,17 +345,117 @@ class TestRelionReextract(BaseTest):
             for name, visible in expected.items():
                 self.assertEqual(visible, prot.evalParamCondition(name), name)
 
-        _check(inputMicrographs=True, shiftsMode=True,
+        _check(inputMicrographs=True, applyShifts=True,
                downsampleType=False, ctfRelations=False)
 
         prot.inputCoordinates.copy(self.particles[ALIGN_NONE])
-        _check(inputMicrographs=True, shiftsMode=False,
+        _check(inputMicrographs=True, applyShifts=False,
                downsampleType=False, ctfRelations=False)
 
         prot.inputCoordinates.setExtended('coordsparticlesProj')
-        _check(inputMicrographs=False, shiftsMode=False,
+        _check(inputMicrographs=False, applyShifts=False,
+               downsampleType=True, ctfRelations=True)
+
+        prot.inputCoordinates.copy(self._createFractions())
+        _check(inputMicrographs=False, applyShifts=True,
                downsampleType=True, ctfRelations=True)
 
         prot.inputCoordinates.set(None)
-        _check(inputMicrographs=False, shiftsMode=False,
+        _check(inputMicrographs=False, applyShifts=False,
                downsampleType=True, ctfRelations=False)
+
+    @classmethod
+    def _createFractions(cls):
+        """ Coordinates as 'extract coordinates' leaves them after applying
+        shifts, in micrographs binned by BIN. """
+        prot = cls.protImport
+        if not hasattr(prot, 'coordsFrac'):
+            mics = prot._createSetOfMicrographs(suffix='binned')
+            mics.copyInfo(cls.mics)
+            mics.setSamplingRate(MIC_SAMPLING * BIN)
+            coords = prot._createSetOfCoordinates(
+                Pointer(prot, extended='micsBinned'), suffix='frac')
+            coords.setBoxSize(BOX // BIN)
+            for mic in cls.mics:
+                mic = mic.clone()
+                mic.setSamplingRate(MIC_SAMPLING * BIN)
+                mics.append(mic)
+                for spot in SPOTS[mic.getObjId()]:
+                    coord = Coordinate()
+                    coord.setObjId(coords.getSize() + 1)
+                    coord.setPosition(*(round(c / BIN) for c in spot))
+                    coord.setMicrograph(mic)
+                    coord.xFrac = Float(coord.getX() - spot[0] / BIN)
+                    coord.yFrac = Float(coord.getY() - spot[1] / BIN)
+                    coords.append(coord)
+            prot._defineOutputs(micsBinned=mics)
+            prot._defineOutputs(coordsFrac=coords)
+
+        return Pointer(prot, extended='coordsFrac')
+
+    def _extractFractions(self, **kwargs):
+        prot = self._newReextract(ALIGN_NONE, downsampleType=1, **kwargs)
+        prot.inputCoordinates.copy(self._createFractions())
+        self.launchProtocol(prot)
+
+        return prot.outputParticles
+
+    def test_coordinatesWithShifts(self):
+        spots = [spot for micId in SPOTS for spot in SPOTS[micId]]
+
+        # Without applying them, the boxes are up to half a binned pixel off
+        output = self._extractFractions()
+        peaks = self._peaks(output)
+        for part in output:
+            i = part.getObjId()
+            for k in range(2):
+                off = spots[i - 1][k] - round(spots[i - 1][k] / BIN) * BIN
+                self.assertAlmostEqual(off, peaks[i][k], delta=0.2)
+        self.assertTrue(any(abs(p) > 1 for peak in peaks.values()
+                            for p in peak))
+
+        for binning in [1, 2]:
+            output = self._extractFractions(
+                applyShifts=True, doRescale=binning > 1,
+                rescaledSize=BOX // binning)
+            self.assertEqual(len(spots), output.getSize())
+            peaks = self._peaks(output)
+            for part in output:
+                i = part.getObjId()
+                coord = part.getCoordinate()
+                for k in range(2):
+                    self.assertAlmostEqual(0, peaks[i][k], delta=0.2)
+                    self.assertAlmostEqual(spots[i - 1][k] / binning,
+                                           coord.getPosition()[k], delta=0.51)
+                # everything could be applied
+                self.assertAlmostEqual(0, coord.xFrac.get(), 4)
+                self.assertAlmostEqual(0, coord.yFrac.get(), 4)
+
+    def test_applyKeepsTheFraction(self):
+        """ The part of the shifts smaller than a pixel is not lost. """
+        prot = self.protImport
+        if not hasattr(prot, 'particlesFrac'):
+            particles = prot._createSetOfParticles(suffix='frac')
+            source = self.particles[ALIGN_PROJ].get()
+            particles.copyInfo(source)
+            row = Table(columns=['rlnOriginXAngst', 'rlnOriginYAngst',
+                                 'rlnAngleRot', 'rlnAngleTilt', 'rlnAnglePsi'])
+            row.addRow((OFFSET[0] + 0.3) * MIC_SAMPLING,
+                       (OFFSET[1] - 0.2) * MIC_SAMPLING, *ANGLES)
+            reader = relion.convert.createReader(
+                alignType=ALIGN_PROJ, pixelSize=MIC_SAMPLING * BIN)
+            alignment = next(iter(row))
+            particles.copyItems(
+                source, updateItemCallback=lambda part, _:
+                reader.setParticleTransform(part, alignment))
+            prot._defineOutputs(particlesFrac=particles)
+
+        reextract = self._newReextract(ALIGN_PROJ, applyShifts=True)
+        reextract.inputCoordinates.copy(
+            Pointer(prot, extended='particlesFrac'))
+        self.launchProtocol(reextract)
+        self._check(reextract, (0, 0), origin=(0, 0))
+        for part in reextract.outputParticles:
+            coord = part.getCoordinate()
+            self.assertAlmostEqual(0.3, coord.xFrac.get(), 3)
+            self.assertAlmostEqual(-0.2, coord.yFrac.get(), 3)

@@ -27,9 +27,7 @@
 import os
 from collections import defaultdict
 
-import numpy as np
-
-from pyworkflow.object import Set, Integer, Pointer
+from pyworkflow.object import Set, Integer, Float, Pointer
 import pyworkflow.utils as pwutils
 from pyworkflow.protocol.constants import STATUS_FINISHED
 import pyworkflow.protocol.params as params
@@ -56,11 +54,6 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
     _label = 'particles extraction'
     _devStatus = PROD
-
-    # Values of shiftsMode
-    SHIFTS_KEEP = 0
-    SHIFTS_APPLY = 1
-    SHIFTS_RESET = 2
 
     def __init__(self, **kwargs):
         ProtExtractParticles.__init__(self, **kwargs)
@@ -115,25 +108,22 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
                            'micrographs by micName, and any difference in '
                            'pixel size is handled automatically.')
 
-        form.addParam('shiftsMode', params.EnumParam,
-                      choices=['keep', 'apply', 'reset'],
-                      default=self.SHIFTS_KEEP,
-                      condition='%s and inputCoordinates.hasAlignment()'
-                                % fromParts,
-                      display=params.EnumParam.DISPLAY_HLIST,
-                      label='Particle shifts',
-                      help='What to do with the shifts of the alignment of '
-                           'the input particles:\n'
-                           ' - _keep_: extract at the same position and keep '
-                           'the shifts, adapted to the new pixel size.\n'
-                           ' - _apply_: move the box to the position given by '
-                           'the shifts, so the particles come out centered. '
-                           'Only whole micrograph pixels can be applied: the '
-                           'remainder is kept in the alignment, so that '
-                           'nothing is lost.\n'
-                           ' - _reset_: extract at the same position and set '
-                           'the shifts to zero.\n'
-                           'The angles are kept in all the cases.')
+        form.addParam('applyShifts', params.BooleanParam, default=False,
+                      # _hasShifts is a method of this protocol
+                      condition='inputCoordinates is not None and _hasShifts',
+                      label='Apply shifts?',
+                      help='The input has shifts that have not been applied: '
+                           'those of the alignment of the particles, or the '
+                           'fraction left in the coordinates by the protocol '
+                           '_extract coordinates_.\n'
+                           'If set to Yes, the boxes are moved to center the '
+                           'particles, and the shifts of the output are zero. '
+                           'Only whole micrograph pixels can be applied, the '
+                           'rest is stored as xFrac and yFrac in the '
+                           'coordinates.\n'
+                           'If set to No, the particles are extracted from '
+                           'their current position and keep their shifts.\n'
+                           'The angles are kept in both cases.')
 
         form.addParam('ctfRelations', params.RelationParam, allowsNull=True,
                       condition='inputCoordinates is not None and not %s'
@@ -364,7 +354,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
         # Nothing but the shifts is needed, and only to apply them. The
         # output is made from the input set.
-        applyShifts = self._getShiftsMode() == self.SHIFTS_APPLY
+        applyShifts = self._mustApplyShifts()
         relion.convert.createWriter().writeSetOfParticles(
             particles, self._getPath(partsStar), writeCtf=False,
             alignType=particles.getAlignment() if applyShifts else ALIGN_NONE,
@@ -375,8 +365,6 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         args = ' --i %s --reextract_data_star %s' % (micsStar, partsStar)
         if applyShifts:
             args += ' --recenter'
-        elif self._getShiftsMode() == self.SHIFTS_RESET:
-            args += ' --reset_offsets'
         args += self._getCommonArgs()
 
         self.runJob(self._getProgram('relion_preprocess'), args, cwd=workingDir)
@@ -385,7 +373,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         particles = self.inputCoordinates.get()
         mics = self.getInputMicrographs()
         newSampling = self._getNewSampling()
-        shiftsMode = self._getShiftsMode()
+        applyShifts = self._mustApplyShifts()
 
         rows = self._readReextracted()
         og = OpticsGroups.fromImages(particles)
@@ -402,7 +390,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         outputParts.setSamplingRate(newSampling)
         outputParts.setIsPhaseFlipped(mics.isPhaseFlipped())
         og.toImages(outputParts)
-        if shiftsMode == self.SHIFTS_APPLY:
+        if applyShifts:
             # They do not have the positions of the picking any more
             outputParts._coordsPointer = Pointer()
 
@@ -418,16 +406,15 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
             location, (x, y), (xOff, yOff) = row
             part.setLocation(*location)
             part.setSamplingRate(newSampling)
-            part.getCoordinate().setPosition(int(round(x * scaleToMic)),
-                                             int(round(y * scaleToMic)))
-            transform = part.getTransform()
-
-            if transform is not None:
-                if shiftsMode == self.SHIFTS_KEEP:
-                    transform.scaleShifts(scaleShifts)
-                else:
-                    self._setShifts(transform, particles.getAlignment(),
-                                    xOff / newSampling, yOff / newSampling)
+            coord = part.getCoordinate()
+            coord.setPosition(int(round(x * scaleToMic)),
+                              int(round(y * scaleToMic)))
+            if applyShifts:
+                part.getTransform().setShifts(0, 0, 0)
+                self._setFractions(coord, xOff / newSampling,
+                                   yOff / newSampling)
+            elif part.hasTransform():
+                part.getTransform().scaleShifts(scaleShifts)
 
         outputParts.copyItems(particles, updateItemCallback=_updateParticle)
 
@@ -490,10 +477,10 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         if first is None or not first.hasCoordinate():
             errors.append("The input particles do not have coordinates.")
 
-        if (self._getShiftsMode() != self.SHIFTS_KEEP and
+        if (self._mustApplyShifts() and
                 particles.getAlignment() not in [ALIGN_2D, ALIGN_PROJ]):
-            errors.append("The shifts of the input particles can only be "
-                          "kept, since their alignment is neither 2D nor "
+            errors.append("The shifts of the input particles cannot be "
+                          "applied, since their alignment is neither 2D nor "
                           "projection.")
 
         return errors
@@ -571,12 +558,12 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         summary = list()
         if self._fromParticles():
             summary.append("Extracted from particles")
-            if self._hasShifts():
-                summary.append("Particle shifts: *%s*"
-                               % self.getEnumText("shiftsMode"))
         else:
             summary.append("Micrographs source: %s"
                            % self.getEnumText("downsampleType"))
+        if self._mustApplyShifts():
+            summary.append("The shifts of the input have been applied")
+
         summary.append("Particle box size: *%d* px" % self.boxSize)
 
         if self.doRescale:
@@ -636,7 +623,17 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         else:
             getPos = lambda coord: coord.getPosition()
         # Store the function to be used for scaling coordinates
-        self._getPos = getPos
+        if self._mustApplyShifts():
+            self._getPos = lambda coord: tuple(
+                int(round(c)) for c in self._getRealPos(coord))
+        else:
+            self._getPos = getPos
+
+    def _getRealPos(self, coord):
+        """ Position after applying the shifts, before rounding it. """
+        scale = self.getScaleFactor()
+        return ((coord.getX() - coord.xFrac.get()) * scale,
+                (coord.getY() - coord.yFrac.get()) * scale)
 
     def _discardEdgeCoords(self, mic, coordList):
         """ Drop the coordinates whose box does not fit entirely inside the
@@ -715,13 +712,32 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         return isinstance(self.inputCoordinates.get(), SetOfParticles)
 
     def _hasShifts(self):
-        return (self._fromParticles() and
-                self.inputCoordinates.get().hasAlignment())
+        """ True if the input has shifts that could be applied. """
+        inputSet = self.inputCoordinates.get()
 
-    def _getShiftsMode(self):
-        """ Without an alignment there are no shifts, whatever the (hidden)
-        param says. """
-        return self.shiftsMode.get() if self._hasShifts() else self.SHIFTS_KEEP
+        if inputSet is None:
+            return False
+        elif self._fromParticles():
+            return inputSet.hasAlignment()
+
+        first = inputSet.getFirstItem()
+        return first is not None and self._hasFractions(first)
+
+    def _mustApplyShifts(self):
+        """ If there are no shifts the param is hidden, whatever it says. """
+        return self.applyShifts.get() and self._hasShifts()
+
+    @staticmethod
+    def _hasFractions(coord):
+        """ When 'extract coordinates' applies the shifts of the particles, it
+        leaves here how far the coordinate is from the real position, since
+        the coordinates are integers. """
+        return hasattr(coord, 'xFrac') and hasattr(coord, 'yFrac')
+
+    @staticmethod
+    def _setFractions(coord, x, y):
+        coord.xFrac = Float(x)
+        coord.yFrac = Float(y)
 
     def _getMicMatcher(self):
         """ Return a function to get the input micrograph of a coordinate:
@@ -869,25 +885,9 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
                 idx, _ = relion.convert.relionToLocation(row.rlnImageName)
                 shifts = (float(getattr(row, 'rlnOriginXAngst', 0)),
                           float(getattr(row, 'rlnOriginYAngst', 0)))
-                if self._getShiftsMode() != self.SHIFTS_APPLY:
-                    shifts = (0., 0.)  # only used to reset them
                 rows[int(row.rlnImageId)] = ((idx, endStackFile), pos, shifts)
 
         return rows
-
-    @staticmethod
-    def _setShifts(transform, alignType, x, y):
-        """ Set the shifts (in pixels, with the sign relion uses), without
-        touching the rotation. It is the inverse of what the Writer does.
-        """
-        matrix = np.array(transform.getMatrix())
-        if alignType == ALIGN_PROJ:
-            matrix = np.linalg.inv(matrix)
-            matrix[:3, 3] = -x, -y, 0
-            matrix = np.linalg.inv(matrix)
-        else:
-            matrix[:3, 3] = x, y, 0
-        transform.setMatrix(matrix)
 
     def readPartsFromMics(self, micList, outputParts):
         """ Read the particles extract for the given list of micrographs
@@ -909,6 +909,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
         tmp = self._getTmpPath()
         extra = self._getExtraPath()
+        applyShifts = self._mustApplyShifts()
 
         for mic in micList:
             posSet = set()
@@ -936,7 +937,14 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
                 if coord is not None:
                     # scale the coordinates according to particles dimension.
-                    coord.scale(self.getBoxScale())
+                    if applyShifts:
+                        f = self._getDownFactor() if self._doDownsample() else 1
+                        real = self._getRealPos(coord)
+                        coord.setPosition(*(int(round(c / f)) for c in pos))
+                        self._setFractions(coord, *((c - r) / f for c, r
+                                                    in zip(pos, real)))
+                    else:
+                        coord.scale(self.getBoxScale())
                     p.copyObjId(coord)
                     idx, _ = relionToLocation(part.rlnImageName)
                     p.setLocation(idx, endStackFile)
