@@ -285,6 +285,18 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         if len(micList) <= 0:  # do not process when empty list, need to check this properly
             return
 
+        if self.doDiscardEdge:
+            # Replace the list, not just what is written: the output is
+            # matched back against it later on
+            for mic in micList:
+                self.coordDict[mic.getObjId()] = self._discardEdgeCoords(
+                    mic, self.coordDict[mic.getObjId()])
+
+            micList = [mic for mic in micList
+                       if self.coordDict[mic.getObjId()]]
+            if not micList:
+                return
+
         workingDir = self.getWorkingDir()
         micsStar = self._getMicsStar(micList)
         og = OpticsGroups.fromImages(self.getInputMicrographs())
@@ -301,11 +313,6 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
         for mic in micList:
             micId = mic.getObjId()
-            if self.doDiscardEdge:
-                # Replace the list, not just what is written: the output is
-                # matched back against it later on
-                self.coordDict[micId] = self._discardEdgeCoords(
-                    mic, self.coordDict[micId])
             self._convertCoordinates(mic, self.coordDict[micId])
             self._micCoordStarDict[micId] = partsStar
 
@@ -917,6 +924,9 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
             coordDict = {self._getPos(c): c
                          for c in self.coordDict[mic.getObjId()]}
             del self.coordDict[mic.getObjId()]
+
+            if not coordDict:
+                continue  # all of them were at the edge
 
             ogNumber = mic.getAttributeValue('_rlnOpticsGroup', 1)
 
