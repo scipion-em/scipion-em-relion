@@ -278,7 +278,13 @@ def writeMicCoordinates(mic, coordList, outputFn, getPosFunc=None):
     if getPosFunc is None:
         getPosFunc = lambda coord: coord.getPosition()
 
-    extraLabels = coordList[0].hasAttribute('_rlnAutopickFigureOfMerit')
+    # openStar appends to an existing file, and relion would extract the
+    # particles as many times as they are written
+    if os.path.exists(outputFn):
+        os.remove(outputFn)
+
+    extraLabels = (len(coordList) > 0 and
+                   coordList[0].hasAttribute('_rlnAutopickFigureOfMerit'))
     f = openStar(outputFn, extraLabels)
 
     for coord in coordList:

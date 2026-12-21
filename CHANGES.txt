@@ -1,3 +1,19 @@
+5.1.2:
+    - Streaming (motion correction, compress movies, autopicking and particle
+      extraction) can be continued: it does what was left, without hanging,
+      losing or repeating items
+    - Continue retries the micrographs and movies that failed, and all the
+      outputs have the same items
+    - One micrograph or movie that fails does not stop the others any more.
+      The run fails only if all of them do, and otherwise the summary says
+      how many failed
+    - LoG autopicking: do not finish successfully when RELION fails
+    - Extract particles: wait for the coordinates that are not there yet, and
+      do not lose the micrographs that do not fill a batch
+    - Estimate gain and compress movies: detect the EER and float32 movies
+      also when the validation runs in another process
+    - Build RELION with a gcc accepted by CUDA, and without the GUI if its
+      libraries are missing
 5.1.1:
     - Detect the RELION version from the binary instead of from the name of
       the RELION_HOME folder, which silently disabled Blush, DynaMight and
@@ -16,6 +32,8 @@
     - Extract particles: new option to apply the shifts of the input
       particles, or those that "extract coordinates" leaves in the
       coordinates, so that the output is centered
+    - Extract particles: do not extract every particle twice in streaming with
+      batches of one micrograph, which took twice the disk space
     - 3D classification and refinement: keep relaxing the symmetry when
       continuing a run, RELION does not do it by itself (#436)
     - Crop/resize volumes: new option to mirror the volumes along one axis,
