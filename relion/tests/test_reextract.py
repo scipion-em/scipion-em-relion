@@ -176,12 +176,11 @@ class TestRelionReextract(BaseTest):
 
     # ------------------------------------------------------------------------
     def _newReextract(self, alignType, **kwargs):
-        args = dict(inputType=ProtRelionExtractParticles.FROM_PARTICLES,
-                    boxSize=BOX, doInvert=False, doNormalize=False,
+        args = dict(boxSize=BOX, doInvert=False, doNormalize=False,
                     saveFloat16=False, numberOfMpi=1)
         args.update(kwargs)
         prot = self.newProtocol(ProtRelionExtractParticles, **args)
-        prot.inputParticles.copy(self.particles[alignType])
+        prot.inputCoordinates.copy(self.particles[alignType])
         prot.inputMicrographs.set(self.protImport)
         prot.inputMicrographs.setExtended('outputMicrographs')
 
@@ -220,7 +219,7 @@ class TestRelionReextract(BaseTest):
         """ Check that the spots are at the expected position (micrograph
         pixels from the center of the box), and that the alignment has this
         origin (same units) and the same angles. """
-        inputParts = prot.inputParticles.get()
+        inputParts = prot.inputCoordinates.get()
         output = prot.outputParticles
         spots = [(micId, x, y) for micId in SPOTS for x, y in SPOTS[micId]]
 
@@ -317,8 +316,8 @@ class TestRelionReextract(BaseTest):
         first = self._reextract(
             ALIGN_PROJ, shiftsMode=ProtRelionExtractParticles.SHIFTS_APPLY)
         second = self._newReextract(ALIGN_PROJ)
-        second.inputParticles.set(first)
-        second.inputParticles.setExtended('outputParticles')
+        second.inputCoordinates.set(first)
+        second.inputCoordinates.setExtended('outputParticles')
         self.launchProtocol(second)
         self._check(second, (0, 0), origin=(0, 0))
 
@@ -341,5 +340,28 @@ class TestRelionReextract(BaseTest):
         self.assertIn("Input micrographs", ' '.join(prot.validate()))
 
         prot = self._newReextract(ALIGN_PROJ)
-        prot.inputParticles.set(None)
+        prot.inputCoordinates.set(None)
         self.assertIn("cannot be EMPTY", ' '.join(prot.validate()))
+
+    def test_visibleParams(self):
+        """ The form depends on the type of the input. """
+        prot = self._newReextract(ALIGN_PROJ)
+
+        def _check(**expected):
+            for name, visible in expected.items():
+                self.assertEqual(visible, prot.evalParamCondition(name), name)
+
+        _check(inputMicrographs=True, shiftsMode=True,
+               downsampleType=False, ctfRelations=False)
+
+        prot.inputCoordinates.copy(self.particles[ALIGN_NONE])
+        _check(inputMicrographs=True, shiftsMode=False,
+               downsampleType=False, ctfRelations=False)
+
+        prot.inputCoordinates.setExtended('coordsparticlesProj')
+        _check(inputMicrographs=False, shiftsMode=False,
+               downsampleType=True, ctfRelations=True)
+
+        prot.inputCoordinates.set(None)
+        _check(inputMicrographs=False, shiftsMode=False,
+               downsampleType=True, ctfRelations=False)

@@ -38,7 +38,7 @@ from pyworkflow.constants import PROD
 from pwem.protocols import ProtExtractParticles
 from pwem.constants import (ALIGN_NONE, ALIGN_2D, ALIGN_PROJ, RELATION_CTF)
 from pwem.emlib.image import ImageHandler
-from pwem.objects import Particle, Acquisition
+from pwem.objects import Particle, Acquisition, SetOfParticles
 
 import relion.convert
 from relion import Plugin
@@ -57,10 +57,6 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
     _label = 'particles extraction'
     _devStatus = PROD
 
-    # Values of inputType
-    FROM_COORDS = 0
-    FROM_PARTICLES = 1
-
     # Values of shiftsMode
     SHIFTS_KEEP = 0
     SHIFTS_APPLY = 1
@@ -71,42 +67,32 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
     # -------------------------- DEFINE param functions -----------------------
     def _defineParams(self, form):
-        """ The same params as the base class, plus the particles input. """
-        fromCoords = 'inputType == %d' % self.FROM_COORDS
-        fromParts = 'inputType == %d' % self.FROM_PARTICLES
+        """ The same params as the base class, but the input can also be a set
+        of particles. """
+        fromParts = 'isinstance(inputCoordinates, SetOfParticles)'
 
         form.addSection(label='Input')
 
-        form.addParam('inputType', params.EnumParam,
-                      choices=['coordinates', 'particles'],
-                      default=self.FROM_COORDS, important=True,
-                      display=params.EnumParam.DISPLAY_HLIST,
-                      label='Extract from',
+        # It keeps the name from when it was only for coordinates, since the
+        # base class and the existing projects use it
+        form.addParam('inputCoordinates', params.PointerParam,
+                      # without spaces, or the form does not suggest particles
+                      pointerClass='SetOfCoordinates,SetOfParticles',
+                      important=True,
+                      label="Input coordinates or particles",
                       help='Select _coordinates_ to extract particles from '
                            'the output of a picking.\n'
                            'Select _particles_ to extract again the ones of '
                            'an existing set, for instance with another box '
                            'size or binning after discarding the bad ones. '
+                           'They need to have coordinates. '
                            'The output particles keep the ids, CTF, optics '
                            'groups and alignment of the input.')
-
-        form.addParam('inputCoordinates', params.PointerParam,
-                      pointerClass='SetOfCoordinates',
-                      condition=fromCoords, important=True,
-                      label="Input coordinates",
-                      help='Select the SetOfCoordinates ')
-
-        form.addParam('inputParticles', params.PointerParam,
-                      pointerClass='SetOfParticles',
-                      condition=fromParts, important=True,
-                      label="Input particles",
-                      help='Select the particles to extract again. They need '
-                           'to have coordinates.')
 
         form.addParam('downsampleType', params.EnumParam,
                       choices=['same as picking', 'other'],
                       default=SAME_AS_PICKING, important=True,
-                      condition=fromCoords,
+                      condition='not %s' % fromParts,
                       display=params.EnumParam.DISPLAY_HLIST,
                       label='Micrographs source',
                       help='By default the particles will be extracted '
@@ -132,8 +118,8 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         form.addParam('shiftsMode', params.EnumParam,
                       choices=['keep', 'apply', 'reset'],
                       default=self.SHIFTS_KEEP,
-                      condition='%s and inputParticles is not None and '
-                                'inputParticles.hasAlignment()' % fromParts,
+                      condition='%s and inputCoordinates.hasAlignment()'
+                                % fromParts,
                       display=params.EnumParam.DISPLAY_HLIST,
                       label='Particle shifts',
                       help='What to do with the shifts of the alignment of '
@@ -150,8 +136,8 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
                            'The angles are kept in all the cases.')
 
         form.addParam('ctfRelations', params.RelationParam, allowsNull=True,
-                      condition='%s and inputCoordinates is not None'
-                                % fromCoords,
+                      condition='inputCoordinates is not None and not %s'
+                                % fromParts,
                       relationName=RELATION_CTF,
                       attributeName='getInputMicrographs',
                       label='CTF estimation',
@@ -342,7 +328,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
     def reextractStep(self):
         """ Extract the input particles again. """
-        particles = self.inputParticles.get()
+        particles = self.inputCoordinates.get()
         workingDir = self.getWorkingDir()
         micsStar = 'micrographs_reextract.star'
         partsStar = 'micrographs_reextract_particles.star'
@@ -396,7 +382,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         self.runJob(self._getProgram('relion_preprocess'), args, cwd=workingDir)
 
     def createReextractOutputStep(self):
-        particles = self.inputParticles.get()
+        particles = self.inputCoordinates.get()
         mics = self.getInputMicrographs()
         newSampling = self._getNewSampling()
         shiftsMode = self._getShiftsMode()
@@ -455,7 +441,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
                       % (missing, particles.getSize()))
 
         self._defineOutputs(outputParticles=outputParts)
-        self._defineTransformRelation(self.inputParticles, outputParts)
+        self._defineTransformRelation(self.inputCoordinates, outputParts)
         self._defineSourceRelation(self.inputMicrographs, outputParts)
 
     # -------------------------- INFO functions -------------------------------
@@ -488,11 +474,8 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
     def _validateParticles(self):
         errors = []
-        particles = self.inputParticles.get()
+        particles = self.inputCoordinates.get()
         mics = self.inputMicrographs.get()
-
-        if particles is None:
-            return errors  # already reported, it is mandatory
 
         if mics is None:
             errors.append("Input micrographs are needed to extract the "
@@ -604,9 +587,9 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         else:
             summary.append("Particles extracted: *%d*" %
                            self.outputParticles.getSize())
-            particles = self.inputParticles.get()
-            if self._fromParticles() and particles is not None:
-                missing = particles.getSize() - self.outputParticles.getSize()
+            if self._fromParticles():
+                missing = (self.inputCoordinates.get().getSize() -
+                           self.outputParticles.getSize())
                 if missing:
                     summary.append("Input particles discarded: *%d*" % missing)
 
@@ -623,10 +606,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
                 msg += (" from another set of micrographs: %s"
                         % self.getObjectTag('inputMicrographs'))
 
-            msg += (" using coordinates %s"
-                    % self.getObjectTag('inputParticles'
-                                        if self._fromParticles()
-                                        else 'inputCoordinates'))
+            msg += " using coordinates %s" % self.getObjectTag('inputCoordinates')
             msg += self.methodsVar.get('')
             methodsMsgs.append(msg)
 
@@ -731,11 +711,12 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
     # ---------------- Extracting from particles ------------------------------
     def _fromParticles(self):
-        return self.inputType == self.FROM_PARTICLES
+        """ The type of the input tells what to do. """
+        return isinstance(self.inputCoordinates.get(), SetOfParticles)
 
     def _hasShifts(self):
-        particles = self.inputParticles.get()
-        return particles is not None and particles.hasAlignment()
+        return (self._fromParticles() and
+                self.inputCoordinates.get().hasAlignment())
 
     def _getShiftsMode(self):
         """ Without an alignment there are no shifts, whatever the (hidden)
@@ -779,7 +760,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         so those of binned particles are several micrograph pixels off. The
         picked ones do not have that problem.
         """
-        particles = self.inputParticles.get()
+        particles = self.inputCoordinates.get()
         coords = particles.getCoordinates()
 
         if coords is None or coords.getMicrographs() is None:
@@ -797,7 +778,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         Returns a dict with (micId, x, y) by particle id, in pixels of the
         input micrographs, and a dict with the micrographs needed, by id.
         """
-        particles = self.inputParticles.get()
+        particles = self.inputCoordinates.get()
         scale = (particles.getSamplingRate() /
                  self.getInputMicrographs().getSamplingRate())
         half = int(self.boxSize) / 2.
