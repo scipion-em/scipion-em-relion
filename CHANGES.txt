@@ -16,6 +16,8 @@
     - Extract particles: new option to apply the shifts of the input
       particles, or those that "extract coordinates" leaves in the
       coordinates, so that the output is centered
+    - 3D classification and refinement: keep relaxing the symmetry when
+      continuing a run, RELION does not do it by itself (#436)
     - Crop/resize volumes: new option to mirror the volumes along one axis,
       which inverts their handedness
     - RELION_PREPEND and RELION_PREPEND_CPU are plugin variables now, and
@@ -33,8 +35,6 @@
     - Require pyxmipp3: the plugin does not import the xmipp bindings any
       more, but pwem needs them to convert images
     - Calculate FSC: accept atomic models in mmCIF format
-    - 3D classification and refinement: keep relaxing the symmetry when
-      continuing a run, RELION does not do it by itself (#436)
     - Find the RELION version when RELION_HOME is relion-X.Y/build
     - Accept a quoted RELION_ENV_ACTIVATION in the config file
     - ModelAngelo: report the original error when it dies before writing
