@@ -36,7 +36,7 @@ from pyworkflow.constants import PROD
 
 import relion.convert
 from ..constants import REF_AVERAGES, REF_VOLUME, ANGULAR_SAMPLING_LIST
-from .protocol_autopick import ProtRelionAutopickBase
+from .protocol_autopick import FAILED_PICKING_LIST, ProtRelionAutopickBase
 
 
 class ProtRelion2Autopick(ProtRelionAutopickBase):
@@ -473,6 +473,11 @@ class ProtRelion2Autopick(ProtRelionAutopickBase):
                            % self.getCoords().getBoxSize())
         else:
             summary.append(Message.TEXT_NO_OUTPUT_CO)
+
+        self._addFailedSummary(summary,
+                               self._readIdList(FAILED_PICKING_LIST),
+                               self.getInputMicrographs(), "micrographs")
+
         return summary
 
     def _citations(self):

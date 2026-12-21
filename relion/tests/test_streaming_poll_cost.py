@@ -221,6 +221,9 @@ class _CoordOutput(LogicalSetFake):
         super().__init__([], streamClosed=False)
         self._micIds = list(micIds)
 
+    def getSize(self):
+        return len(self._micIds)
+
     def getUniqueValues(self, attributes, where=None):
         if attributes == '_micId':
             return list(self._micIds)

@@ -58,7 +58,6 @@ class _MotioncorHarness(ProtRelionMotioncor):
         self.patchX = 5
         self.patchY = 5
         self.groupFrames = 1
-        self.numberOfThreads = 1
         self.defectFile = _Value(None)
         self.doDW = False
         self.isEER = False
@@ -72,6 +71,9 @@ class _MotioncorHarness(ProtRelionMotioncor):
 
     def _getMovieRoot(self, movie):
         return "movie_001"
+
+    def getBinThreads(self):
+        return 1
 
     def _getFrameRange(self, n=None, prefix=None):
         return 1, 2

@@ -50,6 +50,10 @@ def _countsBy(outputSet, attribute):
             for agg in outputSet.aggregate(["count"], attribute, [attribute])}
 
 
+def _failedInSummary(prot):
+    return [line for line in prot._summary() if 'failed' in line]
+
+
 class TestRelionContinueAfterFailedItems(TestRelionBase):
     @classmethod
     def setUpClass(cls):
@@ -95,6 +99,7 @@ class TestRelionContinueAfterFailedItems(TestRelionBase):
         picked = _countsBy(prot.outputCoordinates, '_micId')
         self.assertEqual(len(MIC_NAMES) - 1, len(picked),
                          "Only the broken micrograph is left out.")
+        self.assertIn("1 of 3 micrographs failed", _failedInSummary(prot)[0])
 
         self._restore(self.micsDir, self.micsSource, broken)
         print(magentaStr("\n==> Continue once the micrograph is readable:"))
@@ -103,6 +108,7 @@ class TestRelionContinueAfterFailedItems(TestRelionBase):
         pickedAgain = _countsBy(prot.outputCoordinates, '_micId')
         self.assertEqual(len(MIC_NAMES), len(pickedAgain),
                          "Continue picks the micrograph that failed.")
+        self.assertEqual([], _failedInSummary(prot))
 
         for micId, count in picked.items():
             self.assertEqual(count, pickedAgain[micId],
@@ -121,6 +127,7 @@ class TestRelionContinueAfterFailedItems(TestRelionBase):
         extracted = _countsBy(prot.outputParticles, '_micId')
         self.assertEqual(len(MIC_NAMES) - 1, len(extracted),
                          "Only the broken micrograph is left out.")
+        self.assertIn("1 of 3 micrographs failed", _failedInSummary(prot)[0])
 
         self._restore(self.micsDir, self.micsSource, broken)
         print(magentaStr("\n==> Continue once the micrograph is readable:"))
@@ -129,11 +136,33 @@ class TestRelionContinueAfterFailedItems(TestRelionBase):
         extractedAgain = _countsBy(prot.outputParticles, '_micId')
         self.assertEqual(len(MIC_NAMES), len(extractedAgain),
                          "Continue extracts the micrograph that failed.")
+        self.assertEqual([], _failedInSummary(prot))
 
         for micId, count in extracted.items():
             self.assertEqual(count, extractedAgain[micId],
                              "A micrograph extracted before is not "
                              "extracted twice.")
+
+    def testExtractionAbortedWithinABatch(self):
+        """ RELION stops at a coordinate out of the micrograph, when it has
+        already extracted others of the same batch. """
+        protPick = self._pick('LoG for aborted extraction')
+        coords = protPick._createSetOfCoordinates(
+            protPick.getInputMicrographsPointer(), suffix='out')
+        coords.setBoxSize(64)
+        for coord in protPick.outputCoordinates:
+            if coord.getMicId() == 2:
+                coord.setX(99999)
+            coords.append(coord)
+        protPick._defineOutputs(outputOut=coords)
+
+        prot = self.newProtocol(ProtRelionExtractParticles, boxSize=64,
+                                doInvert=False)
+        prot.inputCoordinates.set(protPick.outputOut)
+        self.launchProtocol(prot)
+        self.assertNotIn(2, _countsBy(prot.outputParticles, '_micId'))
+        self.assertTrue(_failedInSummary(prot),
+                        "It has to say that there are micrographs missing.")
 
 
 class TestRelionMotioncorContinueAfterFailedMovies(TestRelionBase):
@@ -159,7 +188,8 @@ class TestRelionMotioncorContinueAfterFailedMovies(TestRelionBase):
                                              gain=ds.getFile("Movies/gain.mrc"))
 
     def testAFailedMovieIsAlignedOnContinue(self):
-        broken = os.path.join(self.moviesDir, MOVIE_NAMES[1])
+        # The first one, so it fails before there is any output
+        broken = os.path.join(self.moviesDir, MOVIE_NAMES[0])
         _break(broken)
 
         print(magentaStr("\n==> Testing relion - motioncor with a broken movie:"))
@@ -174,14 +204,16 @@ class TestRelionMotioncorContinueAfterFailedMovies(TestRelionBase):
         self.assertEqual(prot.outputMovies.getSize(),
                          prot.outputMicrographsDoseWeighted.getSize(),
                          "Every output has the same movies.")
+        self.assertIn("1 of 3 movies failed", _failedInSummary(prot)[0])
 
         os.remove(broken)
-        os.symlink(os.path.join(self.moviesSource, MOVIE_NAMES[1]), broken)
+        os.symlink(os.path.join(self.moviesSource, MOVIE_NAMES[0]), broken)
         print(magentaStr("\n==> Continue once the movie is readable:"))
         prot.runMode.set(MODE_RESUME)
         self.launchProtocol(prot)
 
         self.assertEqual(len(MOVIE_NAMES), prot.outputMovies.getSize(),
                          "Continue aligns the movie that failed.")
+        self.assertEqual([], _failedInSummary(prot))
         self.assertEqual(len(MOVIE_NAMES),
                          prot.outputMicrographsDoseWeighted.getSize())

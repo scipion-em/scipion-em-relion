@@ -13,6 +13,9 @@ from relion.protocols.protocol_extract_particles import (
 class _InMemoryFailedExtraction:
     """The failed-micrograph list, kept in memory instead of in extra/."""
 
+    def _mustApplyShifts(self):
+        return False
+
     def _failedExtractMicIds(self):
         return set(self.__dict__.setdefault('failedIds', set()))
 

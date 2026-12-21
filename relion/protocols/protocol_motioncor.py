@@ -534,7 +534,8 @@ class ProtRelionMotioncor(RelionStreamingBase, ProtAlignMovies,
         self.debug('   listOfMovies: %s, doneList: %s, newDone: %s'
                    % (len(self.listOfMovies), len(doneList), len(newDone)))
 
-        self._firstTimeOutput = len(doneList) == 0
+        # Failed movies do not count: the first output is still to be done
+        self._firstTimeOutput = len(publishedIds) == 0
         allDone = len(doneList) + len(newDone)
         self.finished = self.streamClosed and allDone == len(self.listOfMovies)
         streamMode = (pwobj.Set.STREAM_CLOSED
@@ -557,8 +558,13 @@ class ProtRelionMotioncor(RelionStreamingBase, ProtAlignMovies,
         if failed:
             self._writeFailedList(failed)
 
-        self._updateOutputSets([movie for movie in newDone
-                                if movie not in failed], streamMode)
+        aligned = [movie for movie in newDone if movie not in failed]
+
+        # An empty output is only published to close it: the protocols
+        # waiting for it would start with nothing to work on.
+        if aligned or self.finished:
+            self._updateOutputSets(aligned, streamMode)
+
         handledIds.update(movie.getObjId() for movie in newDone)
 
         if self.finished:
@@ -573,6 +579,9 @@ class ProtRelionMotioncor(RelionStreamingBase, ProtAlignMovies,
         if any([hasattr(self, "outputMicrographs"),
                 hasattr(self, "outputMicrographsDoseWeighted")]):
             summary.append("Ran relion_motioncorr%s" % (" with dose-weighting" if self.doDW else ""))
+
+        self._addFailedSummary(summary, self._failedMovieIds(),
+                               self.inputMovies.get(), "movies")
 
         return summary
 
@@ -883,7 +892,9 @@ class ProtRelionMotioncor(RelionStreamingBase, ProtAlignMovies,
         target_pixel_size = 1.4  # from CTFFIND 4.1
         ps = movieSet.getSamplingRate()
         ps_angpix = ps * self.binFactor.get()
-        x, y, _ = movieSet.getDimensions()
+        # The ones stored in the set, not read from its first movie: if that
+        # file is not readable, no micrograph would be published
+        x, y, _ = movieSet.getDim() or movieSet.getDimensions()
         ps_size_square = min(x, y)
         if ps_angpix < target_pixel_size:
             nx_needed = ceil(ps_size_square * ps_angpix / target_pixel_size)

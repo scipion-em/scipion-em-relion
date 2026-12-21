@@ -5,7 +5,8 @@
     - Continue retries the micrographs and movies that failed, and all the
       outputs have the same items
     - One micrograph or movie that fails does not stop the others any more.
-      The run fails only if all of them do
+      The run fails only if all of them do, and otherwise the summary says
+      how many failed
     - LoG autopicking: do not finish successfully when RELION fails
     - Extract particles: wait for the coordinates that are not there yet, and
       do not lose the micrographs that do not fill a batch

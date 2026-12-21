@@ -607,6 +607,10 @@ class ProtRelionExtractParticles(RelionStreamingBase, ProtExtractParticles,
                 if missing:
                     summary.append("Input particles discarded: *%d*" % missing)
 
+        self._addFailedSummary(summary,
+                               self._readIdList(FAILED_EXTRACTION_LIST),
+                               self.getInputMicrographs(), "micrographs")
+
         return summary
 
     def _methods(self):
@@ -1071,13 +1075,7 @@ class ProtRelionExtractParticles(RelionStreamingBase, ProtExtractParticles,
         cached = getattr(self, '_failedExtractMicIdsCache', None)
 
         if cached is None:
-            cached = set()
-            path = self._getExtraPath(FAILED_EXTRACTION_LIST)
-
-            if os.path.exists(path):
-                with open(path) as handle:
-                    cached = {int(line) for line in handle if line.strip()}
-
+            cached = self._readIdList(FAILED_EXTRACTION_LIST)
             self._failedExtractMicIdsCache = cached
 
         return set(cached)
@@ -1484,6 +1482,9 @@ class ProtRelionExtractParticles(RelionStreamingBase, ProtExtractParticles,
         a micrograph waiting for them is looked at again only when some
         coordinate of it has arrived, not on every poll.
         """
+        if self._isEmptySet(coordSet):
+            return set()
+
         lastId = getattr(self, '_lastCoordRowId', 0)
         where = 'id > %d' % lastId
 
@@ -1525,7 +1526,7 @@ class ProtRelionExtractParticles(RelionStreamingBase, ProtExtractParticles,
 
         for micKey, mic in candidates.items():
             micId = mic.getObjId()
-            coordList = [
+            coordList = [] if self._isEmptySet(coordSet) else [
                 coord.clone()
                 for coord in coordSet.iterItems(where='_micId=%s' % micId)
             ]

@@ -477,6 +477,15 @@ class ProtRelionCompressMoviesTasks(RelionStreamingBase, ProtProcessMovies):
         summary = ["Movies compressed by relion_convert_to_tiff, "
                    "compression type: %s" % self.getEnumText('compression')]
 
+        output = getattr(self, 'outputMovies', None)
+        inputMovies = self.inputMovies.get()
+
+        if (output is not None and inputMovies is not None
+                and self.isFinished() and inputMovies.isStreamClosed()):
+            failed = (self._getOutputIdSet(inputMovies)
+                      - self._getOutputIdSet(output))
+            self._addFailedSummary(summary, failed, inputMovies, "movies")
+
         return summary
 
     def _citations(self):

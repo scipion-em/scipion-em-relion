@@ -32,7 +32,7 @@ from pyworkflow.constants import PROD
 from pyworkflow.protocol import STEPS_SERIAL
 from pwem.protocols import ProtParticlePickingAuto
 
-from .protocol_autopick import ProtRelionAutopickBase
+from .protocol_autopick import FAILED_PICKING_LIST, ProtRelionAutopickBase
 
 
 class ProtRelionAutopickLoG(ProtRelionAutopickBase):
@@ -178,6 +178,11 @@ class ProtRelionAutopickLoG(ProtRelionAutopickBase):
                            % self.getCoords().getBoxSize())
         else:
             summary.append(Message.TEXT_NO_OUTPUT_CO)
+
+        self._addFailedSummary(summary,
+                               self._readIdList(FAILED_PICKING_LIST),
+                               self.getInputMicrographs(), "micrographs")
+
         return summary
 
     # -------------------------- UTILS functions -------------------------------

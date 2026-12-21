@@ -110,6 +110,27 @@ class RelionStreamingBase:
             if os.path.exists(path):
                 os.remove(path)
 
+    # -------------------------- failed items ---------------------------
+    def _readIdList(self, fileName):
+        """Ids written one per line in a file of extra/."""
+        path = self._getExtraPath(fileName)
+
+        if not os.path.exists(path):
+            return set()
+
+        with open(path) as handle:
+            return {int(line) for line in handle if line.strip()}
+
+    @staticmethod
+    def _addFailedSummary(summary, failedIds, inputSet, itemsName):
+        """Say in the summary that some items are not in the output: the
+        run finishes anyway, so nothing else would tell the user."""
+        if failedIds and inputSet is not None:
+            summary.append("*WARNING:* %d of %d %s failed and are not in the "
+                           "output, see the log. Use *Continue* to try them "
+                           "again." % (len(failedIds), inputSet.getSize(),
+                                       itemsName))
+
     def _itemScopedName(self, item, baseName):
         """A per-item artefact name two items can never share.
 
@@ -210,6 +231,9 @@ class RelionStreamingBase:
         poll. Backends that cannot filter fall back to a full id listing,
         which still beats hydrating every item.
         """
+        if RelionStreamingBase._isEmptySet(inputSet):
+            return [], lastId
+
         try:
             ids = list(inputSet.getUniqueValues('id', where='id > %d' % lastId))
         except (NotImplementedError, TypeError):
@@ -429,7 +453,7 @@ class RelionStreamingBase:
         """
         processedIds = set(processedIds)
 
-        if not processedIds:
+        if not processedIds or self._isEmptySet(inputSet):
             return 0, set()
 
         watermark = max(processedIds)
@@ -485,9 +509,21 @@ class RelionStreamingBase:
 
     # --------------------------- output state --------------------------
     @staticmethod
+    def _isEmptySet(aSet):
+        """Whether nothing has been added to a Set yet.
+
+        The items of such a Set cannot be queried: its table is created
+        with the first one. An output is like that while everything
+        processed so far has failed or has given nothing.
+        """
+        getSize = getattr(aSet, 'getSize', None)
+
+        return callable(getSize) and getSize() == 0
+
+    @staticmethod
     def _getOutputIdSet(outputSet):
         """Published ids, as an id query instead of hydrating every item."""
-        if outputSet is None:
+        if outputSet is None or RelionStreamingBase._isEmptySet(outputSet):
             return set()
 
         getIdSet = getattr(outputSet, 'getIdSet', None)
@@ -504,7 +540,7 @@ class RelionStreamingBase:
         Falls back to walking the Set only when the backend cannot answer
         the query, which keeps the fakes used by the tests working.
         """
-        if outputSet is None:
+        if outputSet is None or RelionStreamingBase._isEmptySet(outputSet):
             return None
 
         getUniqueValues = getattr(outputSet, 'getUniqueValues', None)

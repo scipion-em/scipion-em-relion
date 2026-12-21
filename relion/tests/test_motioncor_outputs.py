@@ -151,6 +151,20 @@ class TestAFailedMovieIsNeverPublished(unittest.TestCase):
         self.assertEqual([], protocol.updates)
         self.assertEqual([2], protocol.failed)
 
+    def test_NothingIsPublishedIfTheFirstMovieFails(self):
+        protocol = self._protocol()
+        protocol._steps = [_Step(2)]
+
+        ProtRelionMotioncor._checkNewOutput(protocol)
+        self.assertEqual([2], protocol.failed)
+        self.assertEqual([], protocol.updates)
+
+        # The next one is still the first output
+        protocol._steps.append(_Step(1))
+        ProtRelionMotioncor._checkNewOutput(protocol)
+        self.assertEqual(('outputMovies', [1]), protocol.updates[0])
+        self.assertTrue(protocol._firstTimeOutput)
+
     def test_TheRunEndsWhenEveryMovieWasLookedAt(self):
         protocol = self._protocol()
         protocol.streamClosed = True

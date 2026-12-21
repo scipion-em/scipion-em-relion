@@ -230,13 +230,7 @@ class ProtRelionAutopickBase(RelionStreamingBase, ProtParticlePickingAuto,
         cached = getattr(self, '_failedPickingMicIdsCache', None)
 
         if cached is None:
-            cached = set()
-            path = self._getExtraPath(FAILED_PICKING_LIST)
-
-            if os.path.exists(path):
-                with open(path) as handle:
-                    cached = {int(line) for line in handle if line.strip()}
-
+            cached = self._readIdList(FAILED_PICKING_LIST)
             self._failedPickingMicIdsCache = cached
 
         return set(cached)
