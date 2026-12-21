@@ -25,26 +25,32 @@
 # **************************************************************************
 
 import os
+from collections import defaultdict
 
-from pyworkflow.object import Set, Integer
+from pyworkflow.object import Set, Integer, Float, Pointer
 import pyworkflow.utils as pwutils
 from pyworkflow.protocol.constants import STATUS_FINISHED
 import pyworkflow.protocol.params as params
 from pyworkflow.constants import PROD
 
 from pwem.protocols import ProtExtractParticles
+from pwem.constants import (ALIGN_NONE, ALIGN_2D, ALIGN_PROJ, RELATION_CTF)
 from pwem.emlib.image import ImageHandler
-from pwem.objects import Particle, Acquisition
+from pwem.objects import Particle, Acquisition, SetOfParticles
 
 import relion.convert
 from relion import Plugin
 from relion.convert.convert31 import OpticsGroups
-from relion.constants import OTHER
+from relion.constants import OTHER, SAME_AS_PICKING
 from .protocol_base import ProtRelionBase
 
 
 class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
-    """ Protocol to extract particles using a set of coordinates. """
+    """ Protocol to extract particles using a set of coordinates.
+
+    It can also re-extract an existing set of particles, for instance with
+    a different box size or binning, keeping their CTF and alignment.
+    """
 
     _label = 'particles extraction'
     _devStatus = PROD
@@ -53,6 +59,85 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         ProtExtractParticles.__init__(self, **kwargs)
 
     # -------------------------- DEFINE param functions -----------------------
+    def _defineParams(self, form):
+        """ The same params as the base class, but the input can also be a set
+        of particles. """
+        fromParts = 'isinstance(inputCoordinates, SetOfParticles)'
+
+        form.addSection(label='Input')
+
+        # It keeps the name from when it was only for coordinates, since the
+        # base class and the existing projects use it
+        form.addParam('inputCoordinates', params.PointerParam,
+                      # without spaces, or the form does not suggest particles
+                      pointerClass='SetOfCoordinates,SetOfParticles',
+                      important=True,
+                      label="Input coordinates or particles",
+                      help='Select _coordinates_ to extract particles from '
+                           'the output of a picking.\n'
+                           'Select _particles_ to extract again the ones of '
+                           'an existing set, for instance with another box '
+                           'size or binning after discarding the bad ones. '
+                           'They need to have coordinates. '
+                           'The output particles keep the ids, CTF, optics '
+                           'groups and alignment of the input.')
+
+        form.addParam('downsampleType', params.EnumParam,
+                      choices=['same as picking', 'other'],
+                      default=SAME_AS_PICKING, important=True,
+                      condition='not %s' % fromParts,
+                      display=params.EnumParam.DISPLAY_HLIST,
+                      label='Micrographs source',
+                      help='By default the particles will be extracted '
+                           'from the micrographs used in the picking '
+                           'step ( _same as picking_ option ). \n'
+                           'If you select _other_ option, you must provide '
+                           'a different set of micrographs to extract from. \n'
+                           '*Note*: In the _other_ case, ensure that provided '
+                           'micrographs and coordinates are related '
+                           'by micName or by micId. Difference in pixel size '
+                           'will be handled automatically.')
+
+        form.addParam('inputMicrographs', params.PointerParam, allowsNull=True,
+                      pointerClass='SetOfMicrographs',
+                      condition='%s or downsampleType != %d'
+                                % (fromParts, SAME_AS_PICKING),
+                      important=True, label='Input micrographs',
+                      help='Select the SetOfMicrographs from which to '
+                           'extract. Input particles are matched with the '
+                           'micrographs by micName, and any difference in '
+                           'pixel size is handled automatically.')
+
+        form.addParam('applyShifts', params.BooleanParam, default=False,
+                      # _hasShifts is a method of this protocol
+                      condition='inputCoordinates is not None and _hasShifts',
+                      label='Apply shifts?',
+                      help='The input has shifts that have not been applied: '
+                           'those of the alignment of the particles, or the '
+                           'fraction left in the coordinates by the protocol '
+                           '_extract coordinates_.\n'
+                           'If set to Yes, the boxes are moved to center the '
+                           'particles, and the shifts of the output are zero. '
+                           'Only whole micrograph pixels can be applied, the '
+                           'rest is stored as xFrac and yFrac in the '
+                           'coordinates.\n'
+                           'If set to No, the particles are extracted from '
+                           'their current position and keep their shifts.\n'
+                           'The angles are kept in both cases.')
+
+        form.addParam('ctfRelations', params.RelationParam, allowsNull=True,
+                      condition='inputCoordinates is not None and not %s'
+                                % fromParts,
+                      relationName=RELATION_CTF,
+                      attributeName='getInputMicrographs',
+                      label='CTF estimation',
+                      help='Choose some CTF estimation related to input '
+                           'micrographs. \n CTF estimation is needed if you '
+                           'want to do phase flipping or you want to '
+                           'associate CTF information to the particles.')
+
+        self._definePreprocessParams(form)
+
     def _definePreprocessParams(self, form):
         form.addParam('boxSize', params.IntParam,
                       label='Particle box size (px)',
@@ -140,6 +225,23 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         form.addParallelSection(threads=0, mpi=4)
 
     # -------------------------- INSERT steps functions -----------------------
+    def _insertAllSteps(self):
+        if not self._fromParticles():
+            ProtExtractParticles._insertAllSteps(self)
+            return
+
+        # The particles are extracted all at once, without streaming
+        self._insertFunctionStep(self.convertInputStep,
+                                 self.getInputMicrographs().getObjId(),
+                                 needsGPU=False)
+        self._insertFunctionStep(self.reextractStep, needsGPU=False)
+        self._insertFunctionStep(self.createReextractOutputStep,
+                                 needsGPU=False)
+
+    def _stepsCheck(self):
+        if not self._fromParticles():
+            ProtExtractParticles._stepsCheck(self)
+
     def _insertInitialSteps(self):
         self._setupBasicProperties()
 
@@ -214,6 +316,122 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
     def createOutputStep(self):
         pass
 
+    def reextractStep(self):
+        """ Extract the input particles again. """
+        particles = self.inputCoordinates.get()
+        workingDir = self.getWorkingDir()
+        micsStar = 'micrographs_reextract.star'
+        partsStar = 'micrographs_reextract_particles.star'
+
+        # A leftover of a previous try would be taken as output of this one
+        pwutils.cleanPattern(self._getTmpPath('mic_*_extract.star'))
+
+        positions, mics = self._findPositions()
+
+        micNames = {}  # names in the STAR file, by micrograph id
+
+        def _storeMicName(mic, row):
+            micNames[mic.getObjId()] = row['rlnMicrographName']
+
+        micWriter = relion.convert.createWriter(
+            rootDir=workingDir, outputDir=self._getTmpPath(),
+            optics=OpticsGroups.fromImages(self.getInputMicrographs()))
+        micWriter.writeSetOfMicrographs(list(mics.values()),
+                                        self._getPath(micsStar),
+                                        postprocessImageRow=_storeMicName)
+
+        def _setPosition(part, row):
+            if part.getObjId() in positions:
+                micId, x, y = positions[part.getObjId()]
+                micName = micNames[micId]
+            else:
+                micName, x, y = 'not_found', 0, 0
+
+            row['rlnMicrographName'] = micName
+            row['rlnCoordinateX'], row['rlnCoordinateY'] = x, y
+            # relion would also shift the Z of the (2D) coordinate
+            row.pop('rlnOriginZAngst', None)
+
+        # Nothing but the shifts is needed, and only to apply them. The
+        # output is made from the input set.
+        applyShifts = self._mustApplyShifts()
+        relion.convert.createWriter().writeSetOfParticles(
+            particles, self._getPath(partsStar), writeCtf=False,
+            alignType=particles.getAlignment() if applyShifts else ALIGN_NONE,
+            postprocessImageRow=_setPosition)
+
+        # There is no --part_star, since relion refuses to write it if the
+        # particles and the micrographs do not have the same optics groups
+        args = ' --i %s --reextract_data_star %s' % (micsStar, partsStar)
+        if applyShifts:
+            args += ' --recenter'
+        args += self._getCommonArgs()
+
+        self.runJob(self._getProgram('relion_preprocess'), args, cwd=workingDir)
+
+    def createReextractOutputStep(self):
+        particles = self.inputCoordinates.get()
+        mics = self.getInputMicrographs()
+        newSampling = self._getNewSampling()
+        applyShifts = self._mustApplyShifts()
+
+        rows = self._readReextracted()
+        og = OpticsGroups.fromImages(particles)
+        og.updateAll(rlnImagePixelSize=newSampling,
+                     rlnImageSize=self.getNewImgSize())
+        # the new images come straight from the micrographs
+        for label in ['rlnCtfDataAreCtfPremultiplied',
+                      'rlnCtfDataArePhaseFlipped']:
+            if og.hasColumn(label):
+                og.updateAll(**{label: 0})
+
+        outputParts = self._createSetOfParticles()
+        outputParts.copyInfo(particles)
+        outputParts.setSamplingRate(newSampling)
+        outputParts.setIsPhaseFlipped(mics.isPhaseFlipped())
+        outputParts.setIsAmplitudeCorrected(mics.isAmplitudeCorrected())
+        og.toImages(outputParts)
+        if applyShifts:
+            # They do not have the positions of the picking any more
+            outputParts._coordsPointer = Pointer()
+
+        scaleToMic = mics.getSamplingRate() / newSampling
+        scaleShifts = particles.getSamplingRate() / newSampling
+
+        def _updateParticle(part, _):
+            row = rows.get(part.getObjId(), None)
+            if row is None:
+                part._appendItem = False
+                return
+
+            location, (x, y), (xOff, yOff) = row
+            part.setLocation(*location)
+            part.setSamplingRate(newSampling)
+            coord = part.getCoordinate()
+            coord.setPosition(int(round(x * scaleToMic)),
+                              int(round(y * scaleToMic)))
+            if applyShifts:
+                part.getTransform().setShifts(0, 0, 0)
+                self._setFractions(coord, xOff / newSampling,
+                                   yOff / newSampling)
+            elif part.hasTransform():
+                part.getTransform().scaleShifts(scaleShifts)
+
+        outputParts.copyItems(particles, updateItemCallback=_updateParticle)
+
+        if outputParts.isEmpty():
+            raise ValueError("There are no output particles, all of them "
+                             "have been discarded.")
+
+        missing = particles.getSize() - outputParts.getSize()
+        if missing:
+            self.info("%d of %d input particles are not in the output."
+                      % (missing, particles.getSize()))
+
+        self._defineOutputs(outputParticles=outputParts)
+        self._defineTransformRelation(self.inputCoordinates, outputParts)
+        self._defineSourceRelation(self.inputMicrographs, outputParts)
+
     # -------------------------- INFO functions -------------------------------
     def _validate(self):
         errors = []
@@ -221,6 +439,11 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         if self.doNormalize and self.backDiameter > self.boxSize:
             errors.append("Background diameter for normalization should "
                           "be equal or less than the box size.")
+
+        if self._fromParticles():
+            errors += self._validateParticles()
+            if errors:
+                return errors
 
         if self.doDiscardEdge:
             micDim = self.getInputMicrographs().getDim()
@@ -237,6 +460,32 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
         return errors
 
+    def _validateParticles(self):
+        errors = []
+        particles = self.inputCoordinates.get()
+        mics = self.inputMicrographs.get()
+
+        if mics is None:
+            errors.append("Input micrographs are needed to extract the "
+                          "particles from.")
+        elif mics.isStreamOpen() or particles.isStreamOpen():
+            errors.append("Extracting from particles does not work in "
+                          "streaming: wait until the input particles and "
+                          "micrographs are complete.")
+
+        first = particles.getFirstItem()
+
+        if first is None or not first.hasCoordinate():
+            errors.append("The input particles do not have coordinates.")
+
+        if (self._mustApplyShifts() and
+                particles.getAlignment() not in [ALIGN_2D, ALIGN_PROJ]):
+            errors.append("The shifts of the input particles cannot be "
+                          "applied, since their alignment is neither 2D nor "
+                          "projection.")
+
+        return errors
+
     def _warnings(self):
         """ When extracting from a different set of micrographs, the particles
         take the optics groups of that set. Warn if it does not agree with the
@@ -245,7 +494,8 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         """
         warnings = []
 
-        if not self._micsOther():
+        # Re-extracted particles keep their own optics groups
+        if self._fromParticles() or not self._micsOther():
             return warnings
 
         coordMics = self.getCoords().getMicrographs()
@@ -307,8 +557,14 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
     def _summary(self):
         summary = list()
-        summary.append("Micrographs source: %s"
-                       % self.getEnumText("downsampleType"))
+        if self._fromParticles():
+            summary.append("Extracted from particles")
+        else:
+            summary.append("Micrographs source: %s"
+                           % self.getEnumText("downsampleType"))
+        if self._mustApplyShifts():
+            summary.append("The shifts of the input have been applied")
+
         summary.append("Particle box size: *%d* px" % self.boxSize)
 
         if self.doRescale:
@@ -319,6 +575,11 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         else:
             summary.append("Particles extracted: *%d*" %
                            self.outputParticles.getSize())
+            if self._fromParticles():
+                missing = (self.inputCoordinates.get().getSize() -
+                           self.outputParticles.getSize())
+                if missing:
+                    summary.append("Input particles discarded: *%d*" % missing)
 
         return summary
 
@@ -363,7 +624,17 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         else:
             getPos = lambda coord: coord.getPosition()
         # Store the function to be used for scaling coordinates
-        self._getPos = getPos
+        if self._mustApplyShifts():
+            self._getPos = lambda coord: tuple(
+                int(round(c)) for c in self._getRealPos(coord))
+        else:
+            self._getPos = getPos
+
+    def _getRealPos(self, coord):
+        """ Position after applying the shifts, before rounding it. """
+        scale = self.getScaleFactor()
+        return ((coord.getX() - coord.xFrac.get()) * scale,
+                (coord.getY() - coord.yFrac.get()) * scale)
 
     def _discardEdgeCoords(self, mic, coordList):
         """ Drop the coordinates whose box does not fit entirely inside the
@@ -401,9 +672,12 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         # - relion_preprocess will be executed from the protocol workingDir
         # - the micrographs (or links) and coordinate files will be in 'extra'
         # - coordinate files have the 'coords.star' suffix
-        params = ' --coord_dir "."'
-        params += ' --coord_suffix .coords.star'
-        params += ' --part_dir "." --extract '
+        return [' --coord_dir "." --coord_suffix .coords.star'
+                + self._getCommonArgs()]
+
+    def _getCommonArgs(self):
+        """ Arguments that do not depend on the type of input. """
+        params = ' --part_dir "." --extract '
         params += ' --extract_size %d' % self.boxSize
 
         if self.saveFloat16:
@@ -431,7 +705,190 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         if self.stddevBlackDust > 0:
             params += ' --black_dust %0.3f' % self.stddevBlackDust
 
-        return [params]
+        return params
+
+    # ---------------- Extracting from particles ------------------------------
+    def _fromParticles(self):
+        """ The type of the input tells what to do. """
+        return isinstance(self.inputCoordinates.get(), SetOfParticles)
+
+    def _hasShifts(self):
+        """ True if the input has shifts that could be applied. """
+        inputSet = self.inputCoordinates.get()
+
+        if inputSet is None:
+            return False
+        elif self._fromParticles():
+            return inputSet.hasAlignment()
+
+        first = inputSet.getFirstItem()
+        return first is not None and self._hasFractions(first)
+
+    def _mustApplyShifts(self):
+        """ If there are no shifts the param is hidden, whatever it says. """
+        return self.applyShifts.get() and self._hasShifts()
+
+    @staticmethod
+    def _hasFractions(coord):
+        """ When 'extract coordinates' applies the shifts of the particles, it
+        leaves here how far the coordinate is from the real position, since
+        the coordinates are integers. """
+        return hasattr(coord, 'xFrac') and hasattr(coord, 'yFrac')
+
+    @staticmethod
+    def _setFractions(coord, x, y):
+        coord.xFrac = Float(x)
+        coord.yFrac = Float(y)
+
+    def _getMicMatcher(self):
+        """ Return a function to get the input micrograph of a coordinate:
+        by name, or by name without folder and extension if that is enough to
+        tell them apart. The id is the last resort, only for coordinates
+        without a name, since ids are not the same from one set to another.
+        """
+        byId, byName, byRoot = {}, {}, defaultdict(list)
+
+        def _root(micName):
+            return pwutils.removeExt(os.path.basename(micName))
+
+        for item in self.getInputMicrographs():
+            mic = item.clone()
+            byId[mic.getObjId()] = mic
+            if mic.getMicName():
+                byName[mic.getMicName()] = mic
+                byRoot[_root(mic.getMicName())].append(mic)
+
+        def _match(coord):
+            micName = coord.getMicName()
+            if not micName:
+                return byId.get(coord.getMicId(), None)
+            if micName in byName:
+                return byName[micName]
+            found = byRoot.get(_root(micName), [])
+            return found[0] if len(found) == 1 else None
+
+        return _match
+
+    def _getPickedPositions(self):
+        """ Positions (in pixels of the input particles) of the coordinates
+        that the input particles come from, by id.
+
+        The coordinates of the particles are in their own pixels and rounded,
+        so those of binned particles are several micrograph pixels off. The
+        picked ones do not have that problem.
+        """
+        particles = self.inputCoordinates.get()
+        coords = particles.getCoordinates()
+
+        if coords is None or coords.getMicrographs() is None:
+            return {}
+
+        scale = (coords.getMicrographs().getSamplingRate() /
+                 particles.getSamplingRate())
+
+        return {c.getObjId(): (c.getMicName(), c.getX() * scale,
+                               c.getY() * scale) for c in coords}
+
+    def _findPositions(self):
+        """ Find out where to extract each one of the input particles.
+
+        Returns a dict with (micId, x, y) by particle id, in pixels of the
+        input micrographs, and a dict with the micrographs needed, by id.
+        """
+        particles = self.inputCoordinates.get()
+        scale = (particles.getSamplingRate() /
+                 self.getInputMicrographs().getSamplingRate())
+        half = int(self.boxSize) / 2.
+        matchMic = self._getMicMatcher()
+        picked = self._getPickedPositions()
+
+        positions, mics, dims = {}, {}, {}
+        notFound, outside = 0, 0
+
+        for part in particles:
+            coord = part.getCoordinate()
+            mic = matchMic(coord) if coord is not None else None
+
+            if mic is None:
+                notFound += 1
+                continue
+
+            micId = mic.getObjId()
+            x, y = coord.getPosition()
+            pos = (int(round(x * scale)), int(round(y * scale)))
+
+            # Use the picked position if it is this one before rounding
+            name, xPicked, yPicked = picked.get(part.getObjId(), (None, 0, 0))
+            if (name == coord.getMicName() and abs(xPicked - x) <= 1
+                    and abs(yPicked - y) <= 1):
+                # truncated, like when extracting from coordinates. The
+                # epsilon is for 99.99999, that was 100 before scaling
+                pos = (int(xPicked * scale + 1e-3), int(yPicked * scale + 1e-3))
+
+            if micId not in mics:
+                mics[micId] = mic
+                dims[micId] = mic.getDim()
+
+            if not all(-half < p < d + half for p, d in zip(pos, dims[micId])):
+                outside += 1
+
+            positions[part.getObjId()] = (micId, *pos)
+
+        if not positions:
+            raise ValueError("None of the input particles comes from the "
+                             "input micrographs. They are matched by micName.")
+
+        if outside:
+            # relion would stop too, but not saying why
+            raise ValueError("%d of %d input particles are out of their "
+                             "micrographs. Check that these are the "
+                             "micrographs they come from, and that the "
+                             "coordinates of the particles are in pixels of "
+                             "the particles (%0.3f A/px)."
+                             % (outside, len(positions),
+                                particles.getSamplingRate()))
+
+        if notFound:
+            self.warning("%d of %d input particles come from micrographs "
+                         "that are not in the input, IGNORED."
+                         % (notFound, particles.getSize()))
+
+        return positions, mics
+
+    def _readReextracted(self):
+        """ Read what relion wrote. Returns a dict by particle id with:
+        location, position (in micrograph pixels) and shifts (in A).
+        """
+        rows = {}
+        half = int(self.boxSize) / 2.
+
+        for item in self.getInputMicrographs():
+            partsStar = self.__getMicFile(item, '_extract.star',
+                                          folder=self._getTmpPath())
+            if not os.path.exists(partsStar):
+                continue  # no particles in this micrograph
+
+            stackFile = self.__getMicFile(item, '.mrcs',
+                                          folder=self._getTmpPath())
+            endStackFile = self.__getMicFile(item, '.mrcs')
+            if os.path.exists(stackFile):  # or moved, if this is a retry
+                pwutils.moveFile(stackFile, endStackFile)
+
+            dim = item.getDim() if self.doDiscardEdge else None
+
+            for row in relion.convert.Table(fileName=partsStar):
+                # relion has already applied the shifts here
+                pos = float(row.rlnCoordinateX), float(row.rlnCoordinateY)
+                if dim and not all(half <= p <= d - half
+                                   for p, d in zip(pos, dim)):
+                    continue
+
+                idx, _ = relion.convert.relionToLocation(row.rlnImageName)
+                shifts = (float(getattr(row, 'rlnOriginXAngst', 0)),
+                          float(getattr(row, 'rlnOriginYAngst', 0)))
+                rows[int(row.rlnImageId)] = ((idx, endStackFile), pos, shifts)
+
+        return rows
 
     def readPartsFromMics(self, micList, outputParts):
         """ Read the particles extract for the given list of micrographs
@@ -453,6 +910,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
         tmp = self._getTmpPath()
         extra = self._getExtraPath()
+        applyShifts = self._mustApplyShifts()
 
         for mic in micList:
             posSet = set()
@@ -480,7 +938,14 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
                 if coord is not None:
                     # scale the coordinates according to particles dimension.
-                    coord.scale(self.getBoxScale())
+                    if applyShifts:
+                        f = self._getDownFactor() if self._doDownsample() else 1
+                        real = self._getRealPos(coord)
+                        coord.setPosition(*(int(round(c / f)) for c in pos))
+                        self._setFractions(coord, *((c - r) / f for c, r
+                                                    in zip(pos, real)))
+                    else:
+                        coord.scale(self.getBoxScale())
                     p.copyObjId(coord)
                     idx, _ = relionToLocation(part.rlnImageName)
                     p.setLocation(idx, endStackFile)
@@ -524,7 +989,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
 
     def _micsOther(self):
         """ Return True if other micrographs are used for extract. """
-        return self.downsampleType == OTHER
+        return self._fromParticles() or self.downsampleType == OTHER
 
     def _getDownFactor(self):
         if self.doRescale:
@@ -550,7 +1015,9 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
     def getInputMicrographs(self):
         """ Return the micrographs associated to the SetOfCoordinates or
         Other micrographs. """
-        if not self._micsOther():
+        if self._fromParticles():
+            return self.inputMicrographs.get()
+        elif not self._micsOther():
             return self.inputCoordinates.get().getMicrographs()
         else:
             return self.inputMicrographs.get()
@@ -601,7 +1068,7 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
         return os.path.join(dirName, fileName)
 
     def _useCTF(self):
-        return self.ctfRelations.hasValue()
+        return not self._fromParticles() and self.ctfRelations.hasValue()
 
     def _getMicStarFile(self, mic):
         return self.__getMicFile(mic, '.star')
@@ -622,6 +1089,9 @@ class ProtRelionExtractParticles(ProtExtractParticles, ProtRelionBase):
                                                micList[-1].getObjId())
 
     def _isStreamOpen(self):
+        if self._fromParticles():
+            return False  # not supported, see _validate()
+
         if self._useCTF():
             ctfStreamOpen = self.ctfRelations.get().isStreamOpen()
         else:
