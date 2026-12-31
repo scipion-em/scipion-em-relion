@@ -33,6 +33,7 @@ from pyworkflow.constants import PROD
 from pwem.protocols import ProtAnalysis3D
 from pwem.objects import FSC, SetOfFSCs
 from pwem.emlib.image import ImageHandler
+from pwem.convert.atom_struct import toPdb
 
 from ..constants import (FSC_TYPE_OVERALL, FSC_TYPE_MODEL_MAP,
                          FSC_TYPE_WORK_FREE)
@@ -109,9 +110,9 @@ class ProtRelionCalculateFSC(ProtAnalysis3D, ProtRelionBase):
     # -------------------------- INSERT steps functions ------------------------
     def _insertAllSteps(self):
         self._createFilenameTemplates()
-        self._insertFunctionStep(self.convertInputStep)
-        self._insertFunctionStep(self.calculateFSCStep)
-        self._insertFunctionStep(self.createOutputStep)
+        self._insertFunctionStep(self.convertInputStep, needsGPU=False)
+        self._insertFunctionStep(self.calculateFSCStep, needsGPU=False)
+        self._insertFunctionStep(self.createOutputStep, needsGPU=False)
 
     # -------------------------- STEPS functions -------------------------------
     def convertInputStep(self, *args):
@@ -123,21 +124,16 @@ class ProtRelionCalculateFSC(ProtAnalysis3D, ProtRelionBase):
         elif self._getFSCType() == FSC_TYPE_MODEL_MAP:
             self._createInputLink(self.map.get().getFileName(), 'map')
 
-            box = self.map.get().getDim()[0]
-            apix = self.map.get().getSamplingRate()
-
             self._model2Map(self.model.get().getFileName(),
-                            self._getFileName('model'), box, apix)
+                            self._getFileName('model'), self.map.get())
 
         else:
             self._createInputLink(self.half1.get().getFileName(), 'half1')
             self._createInputLink(self.half2.get().getFileName(), 'half2')
 
-            box = self.half1.get().getDim()[0]
-            apix = self.half1.get().getSamplingRate()
-
             self._model2Map(self.model_half1.get().getFileName(),
-                            self._getFileName('model_half1'), box, apix)
+                            self._getFileName('model_half1'),
+                            self.half1.get())
 
     def calculateFSCStep(self):
         """ Run relion_image_handler. """
@@ -220,17 +216,60 @@ class ProtRelionCalculateFSC(ProtAnalysis3D, ProtRelionBase):
     def _getFSCType(self):
         return self.fscType.get()
 
-    def _model2Map(self, model, map, box, apix):
-        """ Convert model pdb to mrc map. """
+    def _model2Map(self, model, map, volume):
+        """ Convert model pdb to mrc map, in the same frame as the volume. """
         from pwem import Domain
         eman2 = Domain.importFromPlugin('eman2',
                                         errorMsg='EMAN2 is required to convert pdb to mrc map',
                                         doRaise=True)
         from pyworkflow.utils.process import runJob
 
-        args = "%s %s --box %d --apix %0.3f" % (model, map, box, apix)
+        # e2pdb2mrc.py only understands the fixed-width PDB format, and
+        # ProtImportPdb may well have left the model in mmCIF
+        if pwutils.getExt(model).lower() in ('.cif', '.mmcif'):
+            model = self._cif2pdb(model)
+
+        args = "%s %s --box %d --apix %0.3f" % (
+            model, map, volume.getDim()[0], volume.getSamplingRate())
+
+        # With "=", since the values may be negative
+        args += " --trans=%0.4f,%0.4f,%0.4f" % self._getModelShift(volume)
+
         runJob(self._log, eman2.Plugin.getProgram('e2pdb2mrc.py'), args,
                env=eman2.Plugin.getEnviron())
+
+    @staticmethod
+    def _getModelShift(volume):
+        """ How much to move the model (A) before turning it into a map.
+
+        e2pdb2mrc.py places the coordinate (0, 0, 0) at the center of the
+        box, but in the volume that depends on its origin, which is the
+        position of the first voxel.
+        """
+        apix = volume.getSamplingRate()
+
+        def _shift(origin, size):
+            # The default origin of Scipion: (0, 0, 0) is at the center
+            if abs(origin + size / 2. * apix) < 1e-3 * apix:
+                return 0.
+            # The center of the box is this voxel also if the size is odd
+            return -(origin + size // 2 * apix)
+
+        return tuple(_shift(origin, size) for origin, size in
+                     zip(volume.getShiftsFromOrigin(), volume.getDim()))
+
+    def _cif2pdb(self, cif):
+        """ Convert a mmCIF model into the PDB that e2pdb2mrc.py can read. """
+        pdb = self._getTmpPath(pwutils.replaceBaseExt(cif, 'pdb'))
+        toPdb(cif, pdb)
+
+        # toPdb() gives up silently on models with more chains than the PDB
+        # format can name
+        if not os.path.exists(pdb):
+            raise RuntimeError("Could not convert %s to PDB, which is needed "
+                               "to turn it into a map" % cif)
+
+        return pdb
 
     def _getFSC(self, fn, label):
         fsc = FSC(objLabel=label)

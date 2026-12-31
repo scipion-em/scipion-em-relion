@@ -65,6 +65,7 @@ class ProtRelion2Autopick(ProtRelionAutopickBase):
                       relationName=RELATION_CTF,
                       attributeName='getInputMicrographs',
                       label='CTF estimation',
+                      allowsNull=True,
                       help='Choose some CTF estimation related to the '
                            'input micrographs.')
 
@@ -269,11 +270,12 @@ class ProtRelion2Autopick(ProtRelionAutopickBase):
 
             self._insertFunctionStep(self.convertInputStep,
                                      self.getInputMicrographs().strId(),
-                                     self.getInputReferences().strId())
+                                     self.getInputReferences().strId(),
+                                     needsGPU=False)
             nameList = [mic.getMicName() for mic in self.getInputMicrographs()]
             self._insertFunctionStep(self.pickMicrographListStep, nameList,
-                                     *self._getPickArgs())
-            self._insertFunctionStep(self.createOutputStep)
+                                     *self._getPickArgs(), needsGPU=self.usesGpu())
+            self._insertFunctionStep(self.createOutputStep, needsGPU=False)
 
             # Disable streaming functions:
             self._insertFinalSteps = self._doNothing
@@ -285,7 +287,7 @@ class ProtRelion2Autopick(ProtRelionAutopickBase):
         inputRefs = self.getInputReferences()
         convertId = self._insertFunctionStep(self.convertInputStep,
                                              self.getInputMicrographs().strId(),
-                                             inputRefs.strId())
+                                             inputRefs.strId(), needsGPU=False)
         return [convertId]
 
     def _doNothing(self, *args):
@@ -296,8 +298,12 @@ class ProtRelion2Autopick(ProtRelionAutopickBase):
          a SetOfCTF as input, so for streaming, we only want to report those
          micrographs for which the CTF is ready.
         """
+        ctfRel = self.ctfRelations.get()
         micDict, micClose = self._loadMics(self.getInputMicrographs())
-        ctfDict, ctfClosed = self._loadCTFs(self.ctfRelations.get())
+        if ctfRel is None:
+            return micDict, micClose
+            
+        ctfDict, ctfClosed = self._loadCTFs(ctfRel)
 
         # Keep the micrographs that have CTF
         # and set the CTF property for those who have it

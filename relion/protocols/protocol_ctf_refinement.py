@@ -202,12 +202,12 @@ class ProtRelionCtfRefinement(ProtParticles, ProtRelionBase):
     # -------------------------- STEPS functions ------------------------------
     def _insertAllSteps(self):
         self._initialize()
-        self._insertFunctionStep(self.convertInputStep)
-        self._insertFunctionStep(self.refineCtfStep)
-        self._insertFunctionStep(self.createOutputStep)
+        self._insertFunctionStep(self.convertInputStep, needsGPU=False)
+        self._insertFunctionStep(self.refineCtfStep, needsGPU=False)
+        self._insertFunctionStep(self.createOutputStep, needsGPU=False)
 
         if self.doCtfFitting:
-            self._insertFunctionStep(self.createGlobalInfoStep)
+            self._insertFunctionStep(self.createGlobalInfoStep, needsGPU=False)
 
     def convertInputStep(self):
         inputParts = self.inputParticles.get()
@@ -252,7 +252,7 @@ class ProtRelionCtfRefinement(ProtParticles, ProtRelionBase):
             if self.doEstimate4thOrder:
                 args += '--fit_aberr '
 
-        args += "--j %d " % self.numberOfThreads
+        args += "--j %d " % self.getBinThreads()
 
         if self.extraParams.hasValue():
             args += ' ' + self.extraParams.get()
@@ -294,6 +294,9 @@ class ProtRelionCtfRefinement(ProtParticles, ProtRelionBase):
         #                         particle.getAcquisition())
 
     # --------------------------- INFO functions ------------------------------
+    def _citations(self):
+        return ['Zivanov2020']
+
     def _summary(self):
         summary = []
         if self.estimateAnisoMag:

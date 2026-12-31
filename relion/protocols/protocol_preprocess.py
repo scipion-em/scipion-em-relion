@@ -51,11 +51,11 @@ class ProtRelionPreprocessParticles(ProtProcessParticles, ProtRelionBase):
     _label = 'preprocess particles'
     _devStatus = PROD
     _possibleOutputs = outputs
+    stepsExecutionMode = STEPS_PARALLEL
     
     def __init__(self, **args):
         ProtProcessParticles.__init__(self, **args)
-        self.stepsExecutionMode = STEPS_PARALLEL
-    
+
     # --------------------------- DEFINE param functions ----------------------
     def _defineParams(self, form):
         form.addSection(label='Input')
@@ -122,7 +122,10 @@ class ProtRelionPreprocessParticles(ProtProcessParticles, ProtRelionBase):
                       label='Window size (px)',
                       help='New particles windows size (in pixels).')
 
-        form.addParallelSection(threads=4, mpi=1)
+        # relion_preprocess has no threads option, and each step runs
+        # --operate_on over a single stack, so MPI has nothing to split:
+        # the parallelism here is running several stacks at the same time
+        form.addParallelSection(threads=4, mpi=0)
     
     # --------------------------- INSERT steps functions ----------------------
     def _insertAllSteps(self):
@@ -136,9 +139,11 @@ class ProtRelionPreprocessParticles(ProtProcessParticles, ProtRelionBase):
         for stack in sorted(stackFiles):
             allIds.append(self._insertFunctionStep(self.processStep, objId,
                                                    stack, args,
-                                                   prerequisites=[]))
+                                                   prerequisites=[],
+                                                   needsGPU=False))
 
-        self._insertFunctionStep(self.createOutputStep, prerequisites=allIds)
+        self._insertFunctionStep(self.createOutputStep, prerequisites=allIds,
+                                 needsGPU=False)
 
     # --------------------------- STEPS functions -----------------------------
     def _getArgs(self):

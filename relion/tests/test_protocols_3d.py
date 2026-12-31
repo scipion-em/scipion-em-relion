@@ -52,15 +52,46 @@ class TestRelionCalculateFSC(TestRelionBase):
         cls.map = cls.ds.getFile('volumes/emd_3488.map')
         cls.model = cls.ds.getFile('PDBx_mmCIF/5ni1.pdb')
 
-        cls.protImport1 = cls.runImportVolumes(cls.half1, 1.05)
-        cls.protImport2 = cls.runImportVolumes(cls.half2, 1.05)
-        cls.protImportMap = cls.runImportVolumes(cls.map, 1.05)
+        # The model was fitted with the (0, 0, 0) at the corner of the map
+        corner = dict(setOrigCoord=True, x=0, y=0, z=0)
+        cls.protImport1 = cls.runImportVolumes(cls.half1, 1.05, **corner)
+        cls.protImport2 = cls.runImportVolumes(cls.half2, 1.05, **corner)
+        cls.protImportMap = cls.runImportVolumes(cls.map, 1.05, **corner)
 
         print(pwutils.magentaStr("\n==> Importing data - pdb:"))
         cls.protImportModel = cls.newProtocol(ProtImportPdb,
                                               inputPdbData=1,
                                               pdbFile=cls.model)
         cls.launchProtocol(cls.protImportModel)
+
+        print(pwutils.magentaStr("\n==> Importing data - mmCIF:"))
+        cls.protImportCif = cls.newProtocol(
+            ProtImportPdb, inputPdbData=1,
+            pdbFile=cls.ds.getFile('PDBx_mmCIF/5ni1.cif'))
+        cls.launchProtocol(cls.protImportCif)
+
+    def _importMovedModel(self, *shifts):
+        """ Import the model after moving it. """
+        fn = self.proj.getTmpPath('moved.pdb')
+        with open(self.model) as fIn, open(fn, 'w') as fOut:
+            for line in fIn:
+                if line.startswith(('ATOM', 'HETATM')):
+                    xyz = [float(line[i:i + 8]) for i in (30, 38, 46)]
+                    xyz = ''.join('%8.3f' % (c + s)
+                                  for c, s in zip(xyz, shifts))
+                    line = line[:30] + xyz + line[54:]
+                fOut.write(line)
+        protImport = self.newProtocol(ProtImportPdb, inputPdbData=1,
+                                      pdbFile=fn)
+        self.launchProtocol(protImport)
+
+        return protImport.outputPdb
+
+    def _checkFSC(self, fsc, minValue):
+        """ If the model is not in its place, the FSC is close to zero. """
+        _, values = fsc.getData()
+        for value in values[5:26]:
+            self.assertGreater(value, minValue)
 
     def test_fsc_overall(self):
         print(pwutils.magentaStr("\n==> Testing relion - calculate fsc:"))
@@ -84,7 +115,41 @@ class TestRelionCalculateFSC(TestRelionBase):
             map=self.protImportMap.outputVolume
         )
         self.launchProtocol(calcRun)
-        self.assertIsNotNone(calcRun.outputFSC)
+        self._checkFSC(calcRun.outputFSC, 0.7)
+
+    def test_fsc_model_map_origin(self):
+        """ The origin of the map has to be taken into account. """
+        half = 100 / 2 * 1.05
+
+        for shifts, origin in [
+                # Scipion sets the origin at the center
+                ((-half, -half, -half), dict()),
+                # another one, different in each axis. The form asks for
+                # the opposite of the position of the first voxel
+                ((10, -20, 30), dict(setOrigCoord=True, x=-10, y=20, z=-30))]:
+            calcRun = self.newProtocol(
+                ProtRelionCalculateFSC,
+                objLabel='FSC model-map (moved)',
+                fscType=1,
+                model=self._importMovedModel(*shifts),
+                map=self.runImportVolumes(self.map, 1.05,
+                                          **origin).outputVolume
+            )
+            self.launchProtocol(calcRun)
+            self._checkFSC(calcRun.outputFSC, 0.7)
+
+    def test_fsc_model_map_from_mmcif(self):
+        """ e2pdb2mrc.py cannot read mmCIF, so the model has to be converted
+        first. """
+        calcRun = self.newProtocol(
+            ProtRelionCalculateFSC,
+            objLabel='FSC model-map (mmCIF)',
+            fscType=1,
+            model=self.protImportCif.outputPdb,
+            map=self.protImportMap.outputVolume
+        )
+        self.launchProtocol(calcRun)
+        self._checkFSC(calcRun.outputFSC, 0.7)
 
     def test_fsc_work_free(self):
         print(pwutils.magentaStr("\n==> Testing relion - calculate fsc:"))
@@ -97,7 +162,21 @@ class TestRelionCalculateFSC(TestRelionBase):
             half2=self.protImport2.outputVolume
         )
         self.launchProtocol(calcRun)
-        self.assertIsNotNone(calcRun.outputSetOfFSCs)
+        self.assertEqual(2, calcRun.outputSetOfFSCs.getSize())
+        for fsc in calcRun.outputSetOfFSCs:
+            # these half-maps are noisy
+            self._checkFSC(fsc, 0.15)
+
+    def test_model_shift_odd_box(self):
+        """ The center of the box is a voxel, not half of the size. """
+        class Vol:
+            getDim = staticmethod(lambda: (41, 41, 41))
+            getSamplingRate = staticmethod(lambda: 2.)
+
+        for origin, shift in [(-41, 0), (0, -40), (-40, 0), (10, -50)]:
+            Vol.getShiftsFromOrigin = staticmethod(lambda: (origin,) * 3)
+            self.assertEqual((shift,) * 3,
+                             ProtRelionCalculateFSC._getModelShift(Vol))
 
 
 class TestRelionClassify3D(TestRelionBase):
@@ -605,8 +684,8 @@ class TestRelionSubtract(TestRelionBase):
         cls.protImport = cls.runImportParticles(cls.particlesFn, 3.5)
         cls.protImportVol = cls.runImportVolumes(cls.vol, 3.5)
 
-    def test_subtract(self):
-        print(pwutils.magentaStr("\n==> Running relion - refine 3d:"))
+    def _run_refine3d(self, label):
+        print(pwutils.magentaStr(f"\n==> Running relion - refine 3d ({label}):"))
         relionRefine = self.newProtocol(ProtRelionRefine3D,
                                         doCTF=False, runMode=1,
                                         maskDiameterA=340,
@@ -616,11 +695,28 @@ class TestRelionSubtract(TestRelionBase):
         relionRefine.referenceVolume.set(self.protImportVol.outputVolume)
         relionRefine.doGpu.set(False)
         self.launchProtocol(relionRefine)
+        return relionRefine
 
-        print(pwutils.magentaStr("\n==> Running relion - create mask 3d:"))
+    def _run_mask3d(self, inputVolume, label):
+        print(pwutils.magentaStr(f"\n==> Running relion - create mask 3d ({label}):"))
         protMask = self.newProtocol(ProtRelionCreateMask3D, threshold=0.045)
-        protMask.inputVolume.set(relionRefine.outputVolume)
+        protMask.inputVolume.set(inputVolume)
         self.launchProtocol(protMask)
+        return protMask
+
+    def _run_subtract_with_subset(self, inputProt, inputSubset, refMask, mpi=2):
+        protSubtract = self.newProtocol(ProtRelionSubtract,
+                                        refMask=refMask,
+                                        numberOfMpi=mpi)
+        protSubtract.inputProtocol.set(inputProt)
+        protSubtract.useAll.set(False)
+        protSubtract.inputParticles.set(inputSubset)
+        self.launchProtocol(protSubtract)
+        return protSubtract
+
+    def test_subtract(self):
+        relionRefine = self._run_refine3d('base case')
+        protMask = self._run_mask3d(relionRefine.outputVolume, 'base case')
 
         print(pwutils.magentaStr("\n==> Testing relion - subtract projection:"))
         protSubtract = self.newProtocol(ProtRelionSubtract,
@@ -631,6 +727,42 @@ class TestRelionSubtract(TestRelionBase):
         self.assertIsNotNone(protSubtract.outputParticles,
                              "There was a problem with subtract projection")
 
+    def test_subtract_subset(self):
+        relionRefine = self._run_refine3d('subset case')
+        protMask = self._run_mask3d(relionRefine.outputVolume, 'subset case')
+
+        # Use the full set as subset to exercise useAll=False path.
+        subsetSet = relionRefine.outputParticles
+
+        print(pwutils.magentaStr("\n==> Testing relion - subtract projection with subset:"))
+        protSubtract = self._run_subtract_with_subset(relionRefine, subsetSet,
+                                  protMask.outputMask)
+
+        self.assertIsNotNone(protSubtract.outputParticles,
+                             "There was a problem with subtract projection using subset")
+        self.assertEqual(protSubtract.outputParticles.getSize(), subsetSet.getSize(),
+                         "Output size does not match subset size")
+
+    def test_subtract_no_relion_input(self):
+        relionRefine = self._run_refine3d('no-relion input')
+        protMask = self._run_mask3d(relionRefine.outputVolume,
+                                    'no-relion input')
+
+        print(pwutils.magentaStr("\n==> Testing relion - subtract projection without Relion input:"))
+        protSubtract = self.newProtocol(ProtRelionSubtract,
+                                        relionInput=False,
+                                        refMask=protMask.outputMask,
+                                        doCTF=False,
+                                        numberOfMpi=1)
+        protSubtract.inputParticlesAll.set(relionRefine.outputParticles)
+        protSubtract.inputVolume.set(relionRefine.outputVolume)
+        self.launchProtocol(protSubtract)
+
+        self.assertIsNotNone(protSubtract.outputParticles,
+                             "There was a problem with subtract projection without Relion input")
+        self.assertEqual(protSubtract.outputParticles.getSize(),
+                         relionRefine.outputParticles.getSize(),
+                         "Output size does not match input size in no-relion subtract")
 
 class TestRelionSymmetrizeVolume(TestRelionBase):
     @classmethod

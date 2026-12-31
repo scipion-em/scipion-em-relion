@@ -295,6 +295,20 @@ class Writer(WriterBase):
             f.write("# version 30001\n")
             micsTable.writeStar(f, tableName=tableName)
 
+    def _defaultOpticsGroup(self):
+        """ Group for the items that do not carry one of their own.
+
+        Not simply 1: a single optics group can be numbered anything, and
+        deposited STAR files often have one numbered 2 or higher, with no
+        per-item rlnOpticsGroup column at all. Writing 1 for those points
+        every item at a group that is not in the optics table, and RELION
+        refuses the file.
+        """
+        if self._optics is not None and len(self._optics) == 1:
+            return self._optics.first().rlnOpticsGroup
+
+        return 1
+
     def _objToRow(self, obj, row, attributes):
         """ Set some attributes from the object to the row.
         For performance reasons, it is not validated that each attribute
@@ -312,7 +326,8 @@ class Writer(WriterBase):
 
         # Set additional labels if present
         self._objToRow(mic, row, self._extraLabels)
-        row['rlnOpticsGroup'] = mic.getAttributeValue('_rlnOpticsGroup', 1)
+        row['rlnOpticsGroup'] = mic.getAttributeValue('_rlnOpticsGroup',
+                                                      self._defaultOpticsGroup())
 
     def _align2DToRow(self, alignment, row):
         matrix = alignment.getMatrix()
@@ -372,7 +387,8 @@ class Writer(WriterBase):
         self._objToRow(part, row, self._extraLabels)
 
         # Add now the new Optics Group stuff
-        row['rlnOpticsGroup'] = part.getAttributeValue('_rlnOpticsGroup', 1)
+        row['rlnOpticsGroup'] = part.getAttributeValue('_rlnOpticsGroup',
+                                                       self._defaultOpticsGroup())
 
         self._counter += 1
 
@@ -557,6 +573,12 @@ class Reader(ReaderBase):
 
         extraLabels = kwargs.get('extraLabels', []) + PARTICLE_EXTRA_LABELS
         self.createExtraLabels(particle, firstRow, extraLabels)
+        self._partExtraLabels = list(self._extraLabels)
+
+        coordExtraLabels = kwargs.get('coordExtraLabels', []) + self.COORD_LABELS[3:]
+        # Keep order and remove duplicates while preserving only labels present in the STAR file.
+        self._coordExtraLabels = [l for l in dict.fromkeys(coordExtraLabels)
+                      if firstRow.hasColumn(l)]
 
         self._rowToPart(firstRow, particle)
         partSet.setSamplingRate(self._pixelSize)
@@ -587,12 +609,16 @@ class Reader(ReaderBase):
             self.rowToCtf(row, particle.getCTF())
 
         self.setParticleTransform(particle, row)
+        self._extraLabels = self._partExtraLabels
         self.setExtraLabels(particle, row)
 
-        # TODO: coord extra labels, partId, micId,
         if self._setCoord:
             coord = Coordinate()
             self.rowToCoord(row, coord)
+            if self._coordExtraLabels:
+                partExtraLabels = self._extraLabels
+                self.createExtraLabels(coord, row, self._coordExtraLabels)
+                self._extraLabels = partExtraLabels
             particle.setCoordinate(coord)
 
         if self._postprocessImageRow:

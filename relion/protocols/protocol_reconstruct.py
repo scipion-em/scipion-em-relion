@@ -89,7 +89,7 @@ class ProtRelionReconstruct(ProtReconstruct3D, ProtRelionBase):
                       help='Extra parameters to *relion_reconstruct* program. '
                            'Address to Relion to see full list of options.')
         form.addSection('CTF')
-        form.addParam('doCTF', BooleanParam, default=False,
+        form.addParam('doCTF', BooleanParam, default=True,
                       label='Apply CTF correction?')
         form.addParam('ctfIntactFirstPeak', BooleanParam, default=False,
                       condition='doCTF',
@@ -129,14 +129,14 @@ class ProtRelionReconstruct(ProtReconstruct3D, ProtRelionBase):
                       help="Do not apply weighting during during Ewald "
                            "sphere correction.")
         
-        form.addParallelSection(threads=0, mpi=1)
+        form.addParallelSection(threads=1, mpi=1)
 
     # -------------------------- INSERT steps functions -----------------------
     def _insertAllSteps(self):
         self._createFilenameTemplates()
-        self._insertFunctionStep(self.convertInputStep)
+        self._insertFunctionStep(self.convertInputStep, needsGPU=False)
         self._insertReconstructStep()
-        self._insertFunctionStep(self.createOutputStep)
+        self._insertFunctionStep(self.createOutputStep, needsGPU=False)
 
     def _insertReconstructStep(self):
         imgSet = self.inputParticles.get()
@@ -177,7 +177,9 @@ class ProtRelionReconstruct(ProtReconstruct3D, ProtRelionBase):
             if self.reverseCurvature:
                 params += " --reverse_curvature"
 
-        self._insertFunctionStep(self.reconstructStep, params)
+        params += ' --j %d' % self.getBinThreads()
+
+        self._insertFunctionStep(self.reconstructStep, params, needsGPU=False)
 
     # -------------------------- STEPS functions ------------------------------
     def reconstructStep(self, params):

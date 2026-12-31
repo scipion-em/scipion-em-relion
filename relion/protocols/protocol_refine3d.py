@@ -77,8 +77,7 @@ leads to objective and high-quality results.
     def _setSamplingArgs(self, args):
         """ Set sampling related params"""
         args['--auto_local_healpix_order'] = self.localSearchAutoSamplingDeg.get()
-        if self.relaxSymm.get():
-            args['--relax_sym'] = self.relaxSymm.get()
+        self._setRelaxArgs(args)
 
         if not self.doContinue:
             args['--healpix_order'] = self.angularSamplingDeg.get()
@@ -178,7 +177,10 @@ leads to objective and high-quality results.
         return summary
     
     def _summaryContinue(self):
-        return ["Continue from iteration %01d" % self._getContinueIter()]
+        summary = ["Continue from iteration %01d" % self._getContinueIter()]
+        if self._getRelaxSymm():
+            summary.append("Relaxing symmetry: *%s*" % self._getRelaxSymm())
+        return summary
 
     # -------------------------- UTILS functions ------------------------------
     def _fillDataFromIter(self, imgSet, iteration):

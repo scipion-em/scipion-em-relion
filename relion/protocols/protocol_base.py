@@ -592,7 +592,8 @@ class ProtRelionBase(EMProtocol):
                                    'orientation in the previous iteration will '
                                    'get higher weights than those further away.')
                 form.addParam('relaxSymm', StringParam, default='',
-                              condition='localAngularSearch and doImageAlignment',
+                              condition='doImageAlignment and '
+                                        '(localAngularSearch or doContinue)',
                               label='Relax symmetry',
                               help="With this option, poses related to the standard "
                                    "local angular search range by the given point "
@@ -604,7 +605,10 @@ class ProtRelionBase(EMProtocol):
                                    "reference must be more-or-less aligned to the "
                                    "convention of (pseudo-)symmetry operators. "
                                    "For details, see Ilca et al 2019 and "
-                                   "Abrishami et al 2020.")
+                                   "Abrishami et al 2020.\n"
+                                   "When continuing a run, leave it empty to "
+                                   "relax the same symmetry as that run, or "
+                                   "set it to C1 to stop relaxing it.")
             else:
                 form.addParam('localSearchAutoSamplingDeg', EnumParam,
                               condition='not doContinue',
@@ -628,7 +632,10 @@ class ProtRelionBase(EMProtocol):
                                    "reference must be more-or-less aligned to the "
                                    "convention of (pseudo-)symmetry operators. "
                                    "For details, see Ilca et al 2019 and "
-                                   "Abrishami et al 2020.")
+                                   "Abrishami et al 2020.\n"
+                                   "When continuing a run, leave it empty to "
+                                   "relax the same symmetry as that run, or "
+                                   "set it to C1 to stop relaxing it.")
                 form.addParam('useFinerSamplingFaster', BooleanParam,
                               default=False,
                               label='Use finer angular sampling faster?',
@@ -824,9 +831,9 @@ class ProtRelionBase(EMProtocol):
         self._initialize()
         self._insertFunctionStep(self.convertInputStep,
                                  self._getInputParticles().getObjId(),
-                                 bool(self.copyAlignment))
+                                 bool(self.copyAlignment), needsGPU=False)
         self._insertRelionStep()
-        self._insertFunctionStep(self.createOutputStep)
+        self._insertFunctionStep(self.createOutputStep, needsGPU=False)
 
     def _insertRelionStep(self):
         """ Prepare the command line arguments before calling Relion. """
@@ -845,7 +852,8 @@ class ProtRelionBase(EMProtocol):
         if self.extraParams.hasValue():
             params += ' ' + self.extraParams.get()
 
-        self._insertFunctionStep(self.runRelionStep, params)
+        self._insertFunctionStep(self.runRelionStep, params,
+                                 needsGPU=self.usesGpu())
 
     # -------------------------- STEPS functions -------------------------------
     def convertInputStep(self, particlesId, copyAlignment):
@@ -895,20 +903,11 @@ class ProtRelionBase(EMProtocol):
 
     def runRelionStep(self, params):
         """ Execute the relion steps with the give params. """
-        params += ' --j %d' % self.numberOfThreads
+        params += ' --j %d' % self.getBinThreads()
         self.runJob(self._getProgram(), params)
 
     def _getEnviron(self):
-        env = Plugin.getEnviron()
-
-        if self.usesGpu():
-            prepend = env.get('RELION_PREPEND', '')
-        else:
-            prepend = env.get('RELION_PREPEND_CPU', '')
-
-        env.setPrepend(prepend)
-
-        return env
+        return Plugin.getEnviron(useGpu=self.usesGpu())
 
     def createOutputStep(self):
         pass  # should be implemented in subclasses
@@ -1079,6 +1078,28 @@ class ProtRelionBase(EMProtocol):
         continueIter = self._getContinueIter()
         args['--continue'] = continueRun._getFileName('optimiser',
                                                       iter=continueIter)
+
+    def _getRelaxSymm(self):
+        """ Return the symmetry to relax, or an empty string.
+
+        RELION does not store it, so when continuing a run it has to be
+        passed again. Otherwise it silently stops relaxing it.
+        """
+        symm = ''
+        # In a classification the param is not visible without local searches
+        if self.doContinue or self.getAttributeValue('localAngularSearch',
+                                                     True):
+            symm = (self.relaxSymm.get() or '').strip()
+
+        if not symm and self.doContinue and self.continueRun.hasValue():
+            symm = self.continueRun.get()._getRelaxSymm()
+
+        return '' if symm.upper() == 'C1' else symm
+
+    def _setRelaxArgs(self, args):
+        symm = self._getRelaxSymm()
+        if symm:
+            args['--relax_sym'] = symm
 
     def _getScratchDir(self):
         """ Returns the scratch dir value without spaces.
