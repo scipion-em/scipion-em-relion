@@ -72,7 +72,10 @@ class ProtRelionExtractParticles(RelionStreamingBase, ProtExtractParticles,
     def _defineParams(self, form):
         """ The same params as the base class, but the input can also be a set
         of particles. """
-        fromParts = 'isinstance(inputCoordinates, SetOfParticles)'
+        # A method of this protocol, not an expression such as isinstance():
+        # scipionweb evaluates the conditions in the browser, where only
+        # the params and the values of such methods are known
+        fromParts = '_fromParticles'
 
         form.addSection(label='Input')
 
